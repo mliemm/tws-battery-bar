@@ -1,0 +1,529 @@
+import CoreBluetooth
+import Foundation
+import IOBluetooth
+
+struct CandidateInfo: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let rssi: Int
+    let isSystemConnected: Bool
+    let advertisesBatteryService: Bool
+}
+
+/// Reads the standard Bluetooth LE Battery Service (0x180F, characteristic
+/// 0x2A19) from the chosen earbuds. Each check connects, reads, then
+/// disconnects, so the BLE link stays free for the vendor phone app.
+final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    var onBluetoothState: ((String) -> Void)?
+    var onCandidates: (([CandidateInfo]) -> Void)?
+    var onReading: ((String, [Int]) -> Void)?
+    var onAttemptFailed: ((String) -> Void)?
+    var onDeviceChosen: ((String, String) -> Void)?
+
+    var selectedUUIDString: String? {
+        didSet {
+            if oldValue != selectedUUIDString { clearCurrentAttempt() }
+        }
+    }
+    var selectedName: String?
+
+    private(set) var candidateInfos: [CandidateInfo] = []
+
+    private var manager: CBCentralManager!
+    private var target: CBPeripheral?
+    private var targetName = ""
+    private var candidates: [String: CBPeripheral] = [:]
+    private var candidateData: [String: CandidateInfo] = [:]
+    private var batteryCharacteristics: [CBCharacteristic] = []
+    private var collectedValues: [Int: Int] = [:]
+    private var unavailableIndexes: Set<Int> = []
+    private var servicesToProcess = 0
+    private var processedServices = 0
+    private var serviceCharacteristicLog: [String] = []
+    private var attempting = false
+    private var scanning = false
+    private var watchdog: Timer?
+    private var scanStopTimer: Timer?
+    private var connectedClassicNames: Set<String> = []
+    private var audioPairedNames: Set<String> = []
+    private var classicNamesRefreshed: Date?
+
+    static let batteryServiceUUID = CBUUID(string: "180F")
+    static let batteryLevelUUID = CBUUID(string: "2A19")
+
+    override init() {
+        super.init()
+        manager = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    // MARK: commands
+
+    var bluetoothStateDescription: String {
+        stateDescription(manager.state)
+    }
+
+    func checkNow() {
+        guard manager.state == .poweredOn else { return }
+        refreshConnectedClassicNames()
+        if let classic = ClassicBatteryReader.read(preferredName: selectedName) {
+            if selectedName != classic.name {
+                selectedName = classic.name
+                onDeviceChosen?("", classic.name)
+            }
+            stopScan()
+            Log.event("classic reading \(classic.values) for \(classic.name)")
+            onReading?(classic.name, classic.values)
+            return
+        }
+        if let peripheral = savedPeripheral() ?? connectedMatch() ?? connectedAudioWithBattery() {
+            beginAttempt()
+            connect(peripheral)
+        } else {
+            startScan()
+        }
+    }
+
+    func selectCandidate(_ uuidString: String) {
+        guard let peripheral = candidates[uuidString] else { return }
+        let name = bestName(for: peripheral)
+        selectedUUIDString = uuidString
+        selectedName = name
+        onDeviceChosen?(uuidString, name)
+        stopScan()
+        beginAttempt()
+        connect(peripheral)
+    }
+
+    func forgetDevice() {
+        selectedUUIDString = nil
+        selectedName = nil
+        candidateInfos = []
+        startScan()
+    }
+
+    func triggerScan() {
+        guard manager.state == .poweredOn else { return }
+        startScan()
+    }
+
+    // MARK: name and matching helpers
+
+    private func bestName(for peripheral: CBPeripheral) -> String {
+        if let name = peripheral.name, !name.isEmpty { return name }
+        if let info = candidateData[peripheral.identifier.uuidString] { return info.name }
+        return "Unnamed device"
+    }
+
+    private func savedPeripheral() -> CBPeripheral? {
+        guard let uuidString = selectedUUIDString,
+              let uuid = UUID(uuidString: uuidString) else { return nil }
+        return manager.retrievePeripherals(withIdentifiers: [uuid]).first
+    }
+
+    private func connectedMatch() -> CBPeripheral? {
+        let connected = manager.retrieveConnectedPeripherals(withServices: [Self.batteryServiceUUID])
+        return connected.first { matchesSaved($0) }
+    }
+
+    /// A system connected LE device exposing the Battery Service whose name
+    /// matches a paired audio device, used when nothing is saved yet.
+    private func connectedAudioWithBattery() -> CBPeripheral? {
+        let connected = manager.retrieveConnectedPeripherals(withServices: [Self.batteryServiceUUID])
+        return connected.first {
+            let name = bestName(for: $0)
+            return audioPairedNames.contains(Self.normalize(name))
+                || connectedClassicNames.contains(Self.normalize(name))
+        }
+    }
+
+    private func matchesSaved(_ peripheral: CBPeripheral) -> Bool {
+        if let uuidString = selectedUUIDString,
+           peripheral.identifier.uuidString == uuidString {
+            return true
+        }
+        guard let savedName = selectedName else { return false }
+        return nameMatches(bestName(for: peripheral), savedName)
+    }
+
+    static func normalize(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    /// Two names match when one contains the other after normalization, so
+    /// "Enco Buds2 Pro" and "OPPO Enco Buds2 Pro" resolve to the same buds.
+    private func nameMatches(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Self.normalize(lhs)
+        let b = Self.normalize(rhs)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return a == b || a.contains(b) || b.contains(a)
+    }
+
+    private func refreshConnectedClassicNames() {
+        if let refreshed = classicNamesRefreshed,
+           Date().timeIntervalSince(refreshed) < 30 {
+            return
+        }
+        classicNamesRefreshed = Date()
+        var connected = Set<String>()
+        var audioPaired = Set<String>()
+        let paired = IOBluetoothDevice.pairedDevices() ?? []
+        let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
+        for device in devices {
+            let name = (device.name as String?) ?? (device.nameOrAddress as String?)
+            guard let name, !name.isEmpty else { continue }
+            if device.deviceClassMajor == Self.audioVideoMajorClass {
+                audioPaired.insert(Self.normalize(name))
+            }
+            if device.isConnected() {
+                connected.insert(Self.normalize(name))
+            }
+        }
+        connectedClassicNames = connected
+        audioPairedNames = audioPaired
+        Log.event("paired audio devices: \(audioPairedNames.sorted().joined(separator: ", "))")
+    }
+
+    /// Audio video major device class, the group that holds headsets,
+    /// headphones and speakers.
+    private static let audioVideoMajorClass: BluetoothDeviceClassMajor = 0x04
+
+    // MARK: scan
+
+    private func startScan() {
+        guard manager.state == .poweredOn, !scanning else { return }
+        scanning = true
+        refreshConnectedClassicNames()
+        candidates.removeAll()
+        candidateData.removeAll()
+        for peripheral in manager.retrieveConnectedPeripherals(withServices: [Self.batteryServiceUUID]) {
+            Log.event("system connected device with battery service: \(bestName(for: peripheral))")
+            registerCandidate(
+                peripheral,
+                name: bestName(for: peripheral),
+                rssi: 0,
+                isSystemConnected: true,
+                advertisesBattery: true)
+        }
+        publishCandidates()
+        Log.event("scanning for nearby Bluetooth devices")
+        manager.scanForPeripherals(withServices: nil, options: nil)
+        scanStopTimer?.invalidate()
+        scanStopTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
+            self?.stopScan()
+        }
+    }
+
+    private func stopScan() {
+        scanStopTimer?.invalidate()
+        scanStopTimer = nil
+        guard scanning else { return }
+        scanning = false
+        manager.stopScan()
+        Log.event("scan finished with \(candidateInfos.count) candidates")
+        if selectedUUIDString == nil, selectedName == nil, !attempting {
+            onAttemptFailed?("no battery device found; the earbuds may be off, closed in their case, or out of range")
+        }
+    }
+
+    private func registerCandidate(
+        _ peripheral: CBPeripheral,
+        name: String,
+        rssi: Int,
+        isSystemConnected: Bool,
+        advertisesBattery: Bool
+    ) {
+        let id = peripheral.identifier.uuidString
+        candidates[id] = peripheral
+        candidateData[id] = CandidateInfo(
+            id: id,
+            name: name,
+            rssi: rssi,
+            isSystemConnected: isSystemConnected,
+            advertisesBatteryService: advertisesBattery)
+    }
+
+    private func publishCandidates() {
+        candidateInfos = candidateData.values.sorted { lhs, rhs in
+            if lhs.isSystemConnected != rhs.isSystemConnected { return lhs.isSystemConnected }
+            return lhs.rssi > rhs.rssi
+        }
+        onCandidates?(candidateInfos)
+    }
+
+    /// When no device is chosen yet, a discovered peripheral whose name
+    /// matches a device currently connected for audio is adopted, even if
+    /// the advertisement omits the Battery Service UUID: the read attempt
+    /// then shows whether the standard service is present.
+    private func considerAdoption(_ peripheral: CBPeripheral, name: String, advertisesBattery: Bool) {
+        if let savedUUID = selectedUUIDString {
+            if peripheral.identifier.uuidString == savedUUID {
+                adopt(peripheral)
+            } else if let savedName = selectedName, nameMatches(name, savedName) {
+                selectedUUIDString = peripheral.identifier.uuidString
+                selectedName = name
+                onDeviceChosen?(peripheral.identifier.uuidString, name)
+                adopt(peripheral)
+            }
+            return
+        }
+        if let savedName = selectedName, nameMatches(name, savedName) {
+            selectedUUIDString = peripheral.identifier.uuidString
+            selectedName = name
+            onDeviceChosen?(peripheral.identifier.uuidString, name)
+            adopt(peripheral)
+            return
+        }
+        if audioPairedNames.contains(Self.normalize(name))
+            || connectedClassicNames.contains(Self.normalize(name)) {
+            selectedUUIDString = peripheral.identifier.uuidString
+            selectedName = name
+            Log.event("auto selected \(name) because it matches a paired audio device, battery advertised: \(advertisesBattery)")
+            onDeviceChosen?(peripheral.identifier.uuidString, name)
+            adopt(peripheral)
+        }
+    }
+
+    private func adopt(_ peripheral: CBPeripheral) {
+        guard !attempting else { return }
+        stopScan()
+        beginAttempt()
+        connect(peripheral)
+    }
+
+    // MARK: attempt lifecycle
+
+    private func beginAttempt() {
+        guard !attempting else { return }
+        attempting = true
+        batteryCharacteristics = []
+        collectedValues = [:]
+        unavailableIndexes = []
+        processedServices = 0
+        servicesToProcess = 0
+        serviceCharacteristicLog = []
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            Log.event("battery read timed out")
+            self.finishAttempt(failureReason: "timed out while reading the battery level")
+        }
+    }
+
+    private func clearCurrentAttempt() {
+        watchdog?.invalidate()
+        watchdog = nil
+        guard attempting else { return }
+        attempting = false
+        if let peripheral = target {
+            manager.cancelPeripheralConnection(peripheral)
+        }
+        target = nil
+    }
+
+    private func connect(_ peripheral: CBPeripheral) {
+        target = peripheral
+        targetName = bestName(for: peripheral)
+        if (selectedName ?? "").isEmpty {
+            selectedName = targetName
+        }
+        peripheral.delegate = self
+        Log.event("connecting to \(targetName)")
+        manager.connect(peripheral, options: nil)
+    }
+
+    private func finishAttempt(failureReason: String? = nil) {
+        guard attempting else { return }
+        attempting = false
+        watchdog?.invalidate()
+        watchdog = nil
+        let peripheral = target
+        target = nil
+        let name = targetName
+        if let peripheral, peripheral.state != .disconnected {
+            manager.cancelPeripheralConnection(peripheral)
+        }
+        let values = (0..<batteryCharacteristics.count).compactMap { collectedValues[$0] }
+        if values.isEmpty {
+            for line in serviceCharacteristicLog {
+                Log.event("gatt: \(line)")
+            }
+            onAttemptFailed?(failureReason ?? "the device did not return a battery level")
+        } else {
+            onReading?(name, values)
+        }
+    }
+
+    private func maybeComplete() {
+        guard !batteryCharacteristics.isEmpty else { return }
+        let allSettled = (0..<batteryCharacteristics.count).allSatisfy { index in
+            collectedValues[index] != nil || unavailableIndexes.contains(index)
+        }
+        if allSettled {
+            finishAttempt()
+        }
+    }
+
+    // MARK: CBCentralManagerDelegate
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        let text = stateDescription(central.state)
+        Log.event("bluetooth state: \(text)")
+        onBluetoothState?(text)
+        if central.state == .poweredOn, selectedUUIDString == nil, selectedName == nil, !scanning {
+            startScan()
+        }
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didDiscover peripheral: CBPeripheral,
+        advertisementData: [String: Any],
+        rssi RSSI: NSNumber
+    ) {
+        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let name = (peripheral.name ?? advertisedName) ?? "Unnamed device"
+        let advertisedServices = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        let advertisesBattery = advertisedServices.contains(Self.batteryServiceUUID)
+        Log.event(
+            "discovered \(name) rssi \(RSSI.intValue) services \(advertisedServices.map(\.uuidString).joined(separator: ","))")
+        registerCandidate(
+            peripheral,
+            name: name,
+            rssi: RSSI.intValue,
+            isSystemConnected: false,
+            advertisesBattery: advertisesBattery)
+        publishCandidates()
+        refreshConnectedClassicNames()
+        considerAdoption(peripheral, name: name, advertisesBattery: advertisesBattery)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral === target else { return }
+        Log.event("connected to \(targetName), discovering services")
+        peripheral.discoverServices(nil)
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didFailToConnect peripheral: CBPeripheral,
+        error: Error?
+    ) {
+        guard peripheral === target else { return }
+        Log.event("connection failed: \(error?.localizedDescription ?? "unknown error")")
+        finishAttempt(failureReason: "could not connect; the earbuds may be off or out of range")
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didDisconnectPeripheral peripheral: CBPeripheral,
+        error: Error?
+    ) {
+        guard peripheral === target else { return }
+        if attempting {
+            finishAttempt(failureReason: "the connection dropped before a battery level arrived")
+        }
+    }
+
+    // MARK: CBPeripheralDelegate
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral === target else { return }
+        if let error {
+            Log.event("service discovery failed: \(error.localizedDescription)")
+            finishAttempt(failureReason: "could not read the device services")
+            return
+        }
+        let services = peripheral.services ?? []
+        guard !services.isEmpty else {
+            finishAttempt(failureReason: "the device reported no services")
+            return
+        }
+        servicesToProcess = services.count
+        for service in services {
+            peripheral.discoverCharacteristics(nil, for: service)
+        }
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didDiscoverCharacteristicsFor service: CBService,
+        error: Error?
+    ) {
+        guard peripheral === target else { return }
+        let characteristicUUIDs = (service.characteristics ?? []).map { $0.uuid.uuidString }
+        serviceCharacteristicLog.append(
+            "service \(service.uuid.uuidString) chars \(characteristicUUIDs.joined(separator: ","))")
+        if let characteristics = service.characteristics {
+            for characteristic in characteristics
+            where characteristic.uuid == Self.batteryLevelUUID {
+                batteryCharacteristics.append(characteristic)
+            }
+        }
+        processedServices += 1
+        guard processedServices >= servicesToProcess else { return }
+        guard !batteryCharacteristics.isEmpty else {
+            Log.event("\(targetName) exposes no standard battery level characteristic")
+            finishAttempt(
+                failureReason: "the device exposes no standard battery level, so reading it needs vendor specific support")
+            return
+        }
+        Log.event("reading \(batteryCharacteristics.count) battery level characteristics on \(targetName)")
+        for characteristic in batteryCharacteristics {
+            peripheral.readValue(for: characteristic)
+        }
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didUpdateValueFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        guard peripheral === target,
+              characteristic.uuid == Self.batteryLevelUUID,
+              let index = batteryCharacteristics.firstIndex(where: { $0 === characteristic })
+        else { return }
+        if let error {
+            Log.event("battery read failed on characteristic \(index), trying notifications: \(error.localizedDescription)")
+            peripheral.setNotifyValue(true, for: characteristic)
+            return
+        }
+        guard let data = characteristic.value, let first = data.first else {
+            unavailableIndexes.insert(index)
+            maybeComplete()
+            return
+        }
+        collectedValues[index] = min(100, Int(first))
+        maybeComplete()
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didUpdateNotificationStateFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        guard peripheral === target,
+              characteristic.uuid == Self.batteryLevelUUID,
+              let index = batteryCharacteristics.firstIndex(where: { $0 === characteristic })
+        else { return }
+        if let error {
+            Log.event("notifications also failed on characteristic \(index): \(error.localizedDescription)")
+            unavailableIndexes.insert(index)
+            maybeComplete()
+        }
+        // Otherwise a value update arrives via didUpdateValueFor.
+    }
+
+    // MARK: state text
+
+    private func stateDescription(_ state: CBManagerState) -> String {
+        switch state {
+        case .poweredOn: return "on"
+        case .poweredOff: return "off"
+        case .resetting: return "restarting"
+        case .unauthorized: return "not authorized"
+        case .unsupported: return "unsupported"
+        case .unknown: return "starting"
+        @unknown default: return "unknown"
+        }
+    }
+}
