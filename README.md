@@ -5,7 +5,7 @@ A macOS menu bar app that shows the battery level of Bluetooth LE earbuds and wa
 ## What it does
 
 - Reads the battery of earbuds connected for audio through the same private interface macOS itself uses to store headset battery reports, so it works while the buds stream sound
-- Reads left, right and case battery separately from OPPO, OnePlus and realme buds over the Melody RFCOMM service, ported from OppoPodsManager
+- Reads left, right and case battery separately from OPPO, OnePlus and realme buds over the OPPO control channel (Melody service or the oppointeraction service), ported from OppoPodsManager
 - Falls back to reading the standard Bluetooth LE Battery Service (0x180F, characteristic 2A19) for devices that report only over BLE
 - Shows the lowest earbud battery in the menu bar, colored red at the critical threshold
 - Lists left, right and case levels in the menu when the device reports them separately
@@ -53,7 +53,7 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 - With three battery values the app labels them Left, Right, Case in the order the device reports them. A few models report them in a different order; the labels may then be swapped, but the warnings always use the lowest of the first two values.
 - The menu bar always shows the minimum of the first two values, which for standard layouts is the weakest earbud.
 - The output guard runs on every check. If you deliberately listen on the laptop speakers while the buds sit connected, turn off Keep earbuds as output in the menu.
-- The OPPO Enco Buds2 Pro reports a single combined value while connected for audio, so the app shows one percentage for it.
+- The OPPO Enco Buds2 Pro exposes its control channel as the oppointeraction service; the app reads left, right and case from it and falls back to the single system value when the channel is unavailable.
 
 ## License
 

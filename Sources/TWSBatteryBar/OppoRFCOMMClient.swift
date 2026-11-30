@@ -59,21 +59,15 @@ final class OppoRFCOMMClient: NSObject {
         continuation?.resume(returning: reading)
     }
 
-    func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
+    @objc func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
         guard continuation != nil else { return }
         guard status == kIOReturnSuccess else {
             Log.event("oppo sdp query failed: \(status)")
             finish(nil)
             return
         }
-        guard let record = device.getServiceRecord(for: Self.melodyServiceUUID) else {
-            Log.event("oppo melody service not found on \(device.name ?? "device")")
-            finish(nil)
-            return
-        }
-        var channelID: BluetoothRFCOMMChannelID = 0
-        guard record.getRFCOMMChannelID(&channelID) == kIOReturnSuccess else {
-            Log.event("oppo rfcomm channel id missing")
+        guard let channelID = Self.controlChannelID(for: device) else {
+            Log.event("oppo control service not found on \(device.name ?? "device")")
             finish(nil)
             return
         }
@@ -87,7 +81,28 @@ final class OppoRFCOMMClient: NSObject {
         channel = newChannel
     }
 
-    func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status: IOReturn) {
+    /// Newer models expose the Melody service UUID, older ones expose the
+    /// control channel as a service named oppointeraction.
+    private static func controlChannelID(for device: IOBluetoothDevice) -> BluetoothRFCOMMChannelID? {
+        if let record = device.getServiceRecord(for: melodyServiceUUID) {
+            var channelID: BluetoothRFCOMMChannelID = 0
+            if record.getRFCOMMChannelID(&channelID) == kIOReturnSuccess {
+                return channelID
+            }
+        }
+        let services = (device.services as? [IOBluetoothSDPServiceRecord]) ?? []
+        for service in services {
+            let name = (service.getServiceName() ?? "").lowercased()
+            guard name.contains("oppo") else { continue }
+            var channelID: BluetoothRFCOMMChannelID = 0
+            if service.getRFCOMMChannelID(&channelID) == kIOReturnSuccess {
+                return channelID
+            }
+        }
+        return nil
+    }
+
+    @objc func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status: IOReturn) {
         guard continuation != nil else { return }
         guard status == kIOReturnSuccess else {
             Log.event("oppo rfcomm channel open error: \(status)")
@@ -104,7 +119,7 @@ final class OppoRFCOMMClient: NSObject {
         }
     }
 
-    func rfcommChannelData(
+    @objc func rfcommChannelData(
         _ rfcommChannel: IOBluetoothRFCOMMChannel!,
         data dataPointer: UnsafeMutableRawPointer!,
         length dataLength: Int
@@ -119,7 +134,7 @@ final class OppoRFCOMMClient: NSObject {
         }
     }
 
-    func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
+    @objc func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
         finish(nil)
     }
 }
