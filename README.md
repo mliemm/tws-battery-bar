@@ -38,6 +38,14 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 - macOS 13 or newer
 - Earbuds that expose the standard BLE Battery Service. Most OPPO Enco, realme and similar TWS buds do. If yours uses a vendor protocol the menu says so; open an issue with the model name and the gatt lines from the log file, and device specific support can be added.
 
+## Related projects
+
+- [AirBattery](https://github.com/lihaoyun6/AirBattery) (AGPL-3.0) reads battery for Apple and third party devices. Its MagicBattery reader calls the same private IOBluetoothDevice getters this app uses.
+- [OppoPodsManager](https://github.com/Zhaoyi-ya/OppoPodsManager) (GPL-3.0) speaks the OPPO, realme, vivo, Huawei and Xiaomi earbud protocols over BLE, including per bud and case battery plus ANC control.
+- [HeyBuds](https://github.com/abaichuan1017/HeyBuds) (GPL-3.0) is a menu bar assistant built on that protocol work, with per model battery, ANC, EQ and multi device control. It lists the OPPO Enco Buds2 Pro as supported.
+- [budsy](https://github.com/vedatkilic/budsy) (MIT) does the same for Samsung Galaxy Buds.
+- [Wireless-Device-Battery-Monitor](https://github.com/dfs-/Wireless-Device-Battery-Monitor) (GPL-3.0) covers mice, keyboards and headsets with vendor drivers on macOS and Windows.
+
 ## Notes
 
 - The classic path reads batteryPercent getters on IOBluetoothDevice. Those methods are not in the public headers, so the app verifies each selector exists with an unsigned char return type before every call and treats 0 as no data; if they disappear in a future macOS the app falls back to the BLE path.
