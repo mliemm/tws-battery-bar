@@ -5,6 +5,7 @@ A macOS menu bar app that shows the battery level of Bluetooth LE earbuds and wa
 ## What it does
 
 - Reads the battery of earbuds connected for audio through the same private interface macOS itself uses to store headset battery reports, so it works while the buds stream sound
+- Reads left, right and case battery separately from OPPO, OnePlus and realme buds over the Melody RFCOMM service, ported from OppoPodsManager
 - Falls back to reading the standard Bluetooth LE Battery Service (0x180F, characteristic 2A19) for devices that report only over BLE
 - Shows the lowest earbud battery in the menu bar, colored red at the critical threshold
 - Lists left, right and case levels in the menu when the device reports them separately
@@ -41,7 +42,7 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 ## Related projects
 
 - [AirBattery](https://github.com/lihaoyun6/AirBattery) (AGPL-3.0) reads battery for Apple and third party devices. Its MagicBattery reader calls the same private IOBluetoothDevice getters this app uses.
-- [OppoPodsManager](https://github.com/Zhaoyi-ya/OppoPodsManager) (GPL-3.0) speaks the OPPO, realme, vivo, Huawei and Xiaomi earbud protocols over BLE, including per bud and case battery plus ANC control.
+- [OppoPodsManager](https://github.com/Zhaoyi-ya/OppoPodsManager) (GPL-3.0) speaks the OPPO, realme, vivo, Huawei and Xiaomi earbud protocols over BLE and RFCOMM, including per bud and case battery plus ANC control. This app ports its OPPO battery protocol.
 - [HeyBuds](https://github.com/abaichuan1017/HeyBuds) (GPL-3.0) is a menu bar assistant built on that protocol work, with per model battery, ANC, EQ and multi device control. It lists the OPPO Enco Buds2 Pro as supported.
 - [budsy](https://github.com/vedatkilic/budsy) (MIT) does the same for Samsung Galaxy Buds.
 - [Wireless-Device-Battery-Monitor](https://github.com/dfs-/Wireless-Device-Battery-Monitor) (GPL-3.0) covers mice, keyboards and headsets with vendor drivers on macOS and Windows.
@@ -53,3 +54,7 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 - The menu bar always shows the minimum of the first two values, which for standard layouts is the weakest earbud.
 - The output guard runs on every check. If you deliberately listen on the laptop speakers while the buds sit connected, turn off Keep earbuds as output in the menu.
 - The OPPO Enco Buds2 Pro reports a single combined value while connected for audio, so the app shows one percentage for it.
+
+## License
+
+GPL-3.0-or-later, see LICENSE. The OPPO Melody protocol implementation in `Sources/OppoBudsProtocol` and the RFCOMM client in `Sources/TWSBatteryBar/OppoRFCOMMClient.swift` are ported from [OppoPodsManager](https://github.com/Zhaoyi-ya/OppoPodsManager), Copyright (C) 2026 Zhaoyi-ya, GPL-3.0-or-later.

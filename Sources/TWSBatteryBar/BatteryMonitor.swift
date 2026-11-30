@@ -47,6 +47,8 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var connectedClassicNames: Set<String> = []
     private var audioPairedNames: Set<String> = []
     private var classicNamesRefreshed: Date?
+    private let oppoClient = OppoRFCOMMClient()
+    private var oppoReadInFlight = false
 
     static let batteryServiceUUID = CBUUID(string: "180F")
     static let batteryLevelUUID = CBUUID(string: "2A19")
@@ -65,14 +67,13 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     func checkNow() {
         guard manager.state == .poweredOn else { return }
         refreshConnectedClassicNames()
-        if let classic = ClassicBatteryReader.read(preferredName: selectedName) {
-            if selectedName != classic.name {
-                selectedName = classic.name
-                onDeviceChosen?("", classic.name)
-            }
-            stopScan()
-            Log.event("classic reading \(classic.values) for \(classic.name)")
-            onReading?(classic.name, classic.values)
+        let classic = ClassicBatteryReader.read(preferredName: selectedName)
+        if let device = oppoDevice(preferredName: selectedName ?? classic?.name) {
+            readOppoBattery(device: device, classic: classic)
+            return
+        }
+        if let classic {
+            reportReading(name: classic.name, values: classic.values, source: "classic")
             return
         }
         if let peripheral = savedPeripheral() ?? connectedMatch() ?? connectedAudioWithBattery() {
@@ -80,6 +81,61 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             connect(peripheral)
         } else {
             startScan()
+        }
+    }
+
+    /// OPPO family buds expose per bud and case battery over the Melody
+    /// RFCOMM service, which rides the classic link and works while the buds
+    /// stream audio. Falls back to the classic single value when the read
+    /// fails.
+    private func readOppoBattery(device: IOBluetoothDevice, classic: ClassicBatteryReading?) {
+        guard !oppoReadInFlight else { return }
+        oppoReadInFlight = true
+        let name = (device.name as String?) ?? classic?.name ?? "Earbuds"
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.oppoReadInFlight = false }
+            if let reading = await self.oppoClient.readBattery(device: device) {
+                let values = [reading.left?.percent, reading.right?.percent, reading.caseLevel?.percent]
+                    .compactMap { $0 }
+                if !values.isEmpty {
+                    self.reportReading(name: name, values: values, source: "oppo")
+                    return
+                }
+            }
+            if let classic {
+                self.reportReading(name: classic.name, values: classic.values, source: "classic")
+            } else {
+                self.startScan()
+            }
+        }
+    }
+
+    private func reportReading(name: String, values: [Int], source: String) {
+        if selectedName != name {
+            selectedName = name
+            onDeviceChosen?("", name)
+        }
+        stopScan()
+        Log.event("\(source) reading \(values) for \(name)")
+        onReading?(name, values)
+    }
+
+    private func oppoDevice(preferredName: String?) -> IOBluetoothDevice? {
+        let paired = IOBluetoothDevice.pairedDevices() ?? []
+        let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
+        let connected = devices.filter { $0.isConnected() }
+        if let preferredName, !preferredName.isEmpty {
+            let match = connected.first { device in
+                let name = (device.name as String?) ?? (device.nameOrAddress as String?) ?? ""
+                return Self.normalize(name) == Self.normalize(preferredName)
+                    && OppoRFCOMMClient.isCandidate(name: name)
+            }
+            if let match { return match }
+        }
+        return connected.first { device in
+            let name = (device.name as String?) ?? (device.nameOrAddress as String?) ?? ""
+            return OppoRFCOMMClient.isCandidate(name: name)
         }
     }
 

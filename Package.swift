@@ -9,9 +9,13 @@ let package = Package(
             name: "TWSCore",
             path: "Sources/TWSCore"
         ),
+        .target(
+            name: "OppoBudsProtocol",
+            path: "Sources/OppoBudsProtocol"
+        ),
         .executableTarget(
             name: "TWSBatteryBar",
-            dependencies: ["TWSCore"],
+            dependencies: ["TWSCore", "OppoBudsProtocol"],
             path: "Sources/TWSBatteryBar",
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -25,6 +29,11 @@ let package = Package(
             name: "TWSCoreTests",
             dependencies: ["TWSCore"],
             path: "Tests/TWSCoreTests"
+        ),
+        .testTarget(
+            name: "OppoBudsProtocolTests",
+            dependencies: ["OppoBudsProtocol"],
+            path: "Tests/OppoBudsProtocolTests"
         ),
     ]
 )
