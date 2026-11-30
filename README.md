@@ -10,6 +10,7 @@ A macOS menu bar app that shows the battery level of Bluetooth LE earbuds and wa
 - Lists left, right and case levels in the menu when the device reports them separately
 - Posts a macOS notification below the low threshold (default 20%) and again below the critical threshold (default 10%), once per charge cycle
 - Polls on a timer (default every 5 minutes), on Check Now, and whenever the menu is opened
+- Puts the earbuds back as the default audio output when they are connected but macOS left sound on the built-in speakers (toggle in the menu)
 - Picks the device automatically when it is connected for audio, with a Device submenu to override
 - Optional launch at login
 - The BLE path connects, reads, disconnects on each check, so the BLE link stays free for the vendor phone app
@@ -42,4 +43,5 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 - The classic path reads batteryPercent getters on IOBluetoothDevice. Those methods are not in the public headers, so the app verifies each selector exists with an unsigned char return type before every call and treats 0 as no data; if they disappear in a future macOS the app falls back to the BLE path.
 - With three battery values the app labels them Left, Right, Case in the order the device reports them. A few models report them in a different order; the labels may then be swapped, but the warnings always use the lowest of the first two values.
 - The menu bar always shows the minimum of the first two values, which for standard layouts is the weakest earbud.
+- The output guard runs on every check. If you deliberately listen on the laptop speakers while the buds sit connected, turn off Keep earbuds as output in the menu.
 - The OPPO Enco Buds2 Pro reports a single combined value while connected for audio, so the app shows one percentage for it.

@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let interval = "pollIntervalMinutes"
         static let deviceUUID = "selectedDeviceUUID"
         static let deviceName = "selectedDeviceName"
+        static let keepOutput = "keepEarbudsAsOutput"
     }
 
     // MARK: lifecycle
@@ -64,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.defaults.set(name, forKey: Keys.deviceName)
             Log.event("battery values \(values) for \(name)")
             self.warnIfNeeded(values)
+            self.enforceOutputIfNeeded(deviceName: name)
             self.updateStatusItem()
         }
         monitor.onAttemptFailed = { [weak self] reason in
@@ -127,6 +129,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func headlineBattery(_ values: [Int]) -> Int? {
         guard !values.isEmpty else { return nil }
         return values.prefix(2).min()
+    }
+
+    // MARK: audio output
+
+    private func enforceOutputIfNeeded(deviceName: String) {
+        guard storedBool(Keys.keepOutput, defaultValue: true) else { return }
+        if let switched = AudioOutputGuard.restoreOutput(matching: deviceName) {
+            Log.event("default output switched to \(switched)")
+        }
     }
 
     // MARK: status bar
@@ -214,6 +225,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             loginRow.state = LoginItem.isEnabled ? .on : .off
             menu.addItem(loginRow)
         }
+        let outputRow = NSMenuItem(
+            title: "Keep earbuds as output",
+            action: #selector(keepOutputClicked(_:)),
+            keyEquivalent: "")
+        outputRow.target = self
+        outputRow.state = storedBool(Keys.keepOutput, defaultValue: true) ? .on : .off
+        menu.addItem(outputRow)
         addItem("About", action: #selector(aboutClicked))
         addItem("Quit", action: #selector(quitClicked))
     }
@@ -364,6 +382,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return stored > 0 ? stored : defaultValue
     }
 
+    private func storedBool(_ key: String, defaultValue: Bool) -> Bool {
+        guard let value = defaults.object(forKey: key) as? Bool else { return defaultValue }
+        return value
+    }
+
     private func remakeTracker() {
         tracker = LowBatteryTracker(
             lowThreshold: storedInt(Keys.low, defaultValue: 20),
@@ -420,6 +443,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if LoginItem.setEnabled(next) {
             sender.state = next ? .on : .off
         }
+    }
+
+    @objc private func keepOutputClicked(_ sender: NSMenuItem) {
+        let next = !storedBool(Keys.keepOutput, defaultValue: true)
+        defaults.set(next, forKey: Keys.keepOutput)
+        sender.state = next ? .on : .off
     }
 
     @objc private func aboutClicked() {
