@@ -16,6 +16,14 @@ A macOS menu bar app that shows the battery level of Bluetooth LE earbuds and wa
 - Optional launch at login
 - The BLE path connects, reads, disconnects on each check, so the BLE link stays free for the vendor phone app
 
+## Install
+
+```sh
+./install.sh
+```
+
+This builds the app, copies it to `/Applications` and launches it. Then open the menu bar icon and turn on Launch at login if you want it to start with the Mac.
+
 ## Build and run
 
 ```sh
