@@ -56,6 +56,12 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 - [budsy](https://github.com/vedatkilic/budsy) (MIT) does the same for Samsung Galaxy Buds.
 - [Wireless-Device-Battery-Monitor](https://github.com/dfs-/Wireless-Device-Battery-Monitor) (GPL-3.0) covers mice, keyboards and headsets with vendor drivers on macOS and Windows.
 
+## Signing
+
+`build.sh` signs with the first valid codesigning identity on the machine, preferring an Apple Development certificate, or the one named in `CODESIGN_IDENTITY`. A stable identity keeps the Bluetooth and other privacy grants across rebuilds; an ad hoc signature changes every build and makes macOS ask again.
+
+Notifications need an Apple issued certificate. A self signed identity is refused by the notification system with "Notifications are not allowed for this application". Sign in to Xcode with an Apple ID (a free account is enough) so an Apple Development certificate exists, then rebuild; the app picks it up automatically.
+
 ## Notes
 
 - The classic path reads batteryPercent getters on IOBluetoothDevice. Those methods are not in the public headers, so the app verifies each selector exists with an unsigned char return type before every call and treats 0 as no data; if they disappear in a future macOS the app falls back to the BLE path.
