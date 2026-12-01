@@ -62,6 +62,10 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 
 Notifications need an Apple issued certificate. A self signed identity is refused by the notification system with "Notifications are not allowed for this application". Sign in to Xcode with an Apple ID (a free account is enough) so an Apple Development certificate exists, then rebuild; the app picks it up automatically.
 
+## LE Audio and two way high quality audio
+
+Two way high quality audio, music and mic at the same time with both at high quality, needs Bluetooth LE Audio with LC3 and isochronous channels. The OPPO Enco Buds2 Pro list AAC and SBC only, with no LC3 or LE Audio, so no software on the Mac can give them that. macOS also does not expose LE Audio to third party apps: CoreBluetooth has no isochronous channel API, and Apple's LE Audio support covers its own devices. A software LE Audio host on macOS would need raw HCI access through a separate dongle plus a full host stack; the open source implementations (BlueZ with PipeWire on Linux, Zephyr on embedded, Android) are all outside macOS. Until then the choice is A2DP output with the built in mic, or the buds' mic on the call profile, which is what the mic switch controls.
+
 ## Notes
 
 - The classic path reads batteryPercent getters on IOBluetoothDevice. Those methods are not in the public headers, so the app verifies each selector exists with an unsigned char return type before every call and treats 0 as no data; if they disappear in a future macOS the app falls back to the BLE path.
