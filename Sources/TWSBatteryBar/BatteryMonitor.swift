@@ -162,6 +162,36 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         startScan()
     }
 
+    /// Closes and reopens the classic link so the buds renegotiate A2DP
+    /// after an app pulled them onto the call profile.
+    func reconnectBuds() {
+        guard let device = oppoDevice(preferredName: selectedName) ?? connectedAudioDevice() else {
+            Log.event("reconnect skipped: no connected earbuds")
+            return
+        }
+        let name = (device.name as String?) ?? "device"
+        Log.event("reconnecting \(name) to restore the high quality profile")
+        let closeStatus = device.closeConnection()
+        Log.event("disconnect status: \(closeStatus)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            let openStatus = device.openConnection()
+            Log.event("reconnect status: \(openStatus)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                if !device.isConnected() {
+                    let retryStatus = device.openConnection()
+                    Log.event("reconnect retry status: \(retryStatus)")
+                }
+                self?.checkNow()
+            }
+        }
+    }
+
+    private func connectedAudioDevice() -> IOBluetoothDevice? {
+        let paired = IOBluetoothDevice.pairedDevices() ?? []
+        let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
+        return devices.first { $0.isConnected() && $0.deviceClassMajor == Self.audioVideoMajorClass }
+    }
+
     // MARK: name and matching helpers
 
     private func bestName(for peripheral: CBPeripheral) -> String {

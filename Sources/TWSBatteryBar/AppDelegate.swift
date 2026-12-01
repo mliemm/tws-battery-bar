@@ -263,6 +263,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         micRow.target = self
         micRow.state = storedBool(Keys.useBudsMic, defaultValue: false) ? .on : .off
         menu.addItem(micRow)
+        let reconnectRow = NSMenuItem(
+            title: "Reconnect earbuds",
+            action: #selector(reconnectClicked),
+            keyEquivalent: "")
+        reconnectRow.target = self
+        menu.addItem(reconnectRow)
         addItem("About", action: #selector(aboutClicked))
         addItem("Quit", action: #selector(quitClicked))
     }
@@ -487,6 +493,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.set(next, forKey: Keys.useBudsMic)
         sender.state = next ? .on : .off
         enforceInputIfNeeded()
+        if !next {
+            monitor.reconnectBuds()
+        }
+    }
+
+    @objc private func reconnectClicked() {
+        monitor.reconnectBuds()
     }
 
     @objc private func aboutClicked() {

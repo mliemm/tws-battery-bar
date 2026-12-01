@@ -63,6 +63,7 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 - The menu bar always shows the minimum of the first two values, which for standard layouts is the weakest earbud.
 - The output guard runs on every check. If you deliberately listen on the laptop speakers while the buds sit connected, turn off Keep earbuds as output in the menu.
 - The microphone guard watches the system default input and moves it off the buds right away, so apps that follow the default keep the buds on A2DP. Apps that pick the buds' mic explicitly can still switch them to the call profile. Turn on Use earbuds microphone when you are away from the laptop and need their mic.
+- Turning the mic switch off, or clicking Reconnect earbuds, closes and reopens the classic link so the buds renegotiate A2DP when they stayed on the call profile. Audio drops for a couple of seconds during the reconnect.
 - The OPPO Enco Buds2 Pro exposes its control channel as the oppointeraction service; the app reads left, right and case from it and falls back to the single system value when the channel is unavailable.
 
 ## License
