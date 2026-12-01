@@ -1,16 +1,20 @@
 import CoreAudio
 import Foundation
 
-/// Keeps the earbuds as the default audio output while they are connected.
-/// macOS often leaves the default on the built-in speakers after a headset
-/// reconnects, which makes the buds silent even though they are connected.
-enum AudioOutputGuard {
-    struct OutputDevice {
+/// Keeps audio routing sane while the earbuds are connected: the buds stay
+/// the default output, and the microphone stays on the built-in device
+/// unless the user asks for the buds' mic, so the buds keep the high
+/// quality A2DP profile instead of dropping to the call profile.
+enum AudioRouteGuard {
+    struct AudioDevice {
         let id: AudioDeviceID
         let name: String
         let transport: UInt32
         let hasOutput: Bool
+        let hasInput: Bool
     }
+
+    // MARK: output
 
     /// Switches the default output to the Bluetooth output device whose name
     /// matches the given device name. Returns the device name it switched to,
@@ -18,20 +22,73 @@ enum AudioOutputGuard {
     static func restoreOutput(matching deviceName: String) -> String? {
         let target = normalize(deviceName)
         guard !target.isEmpty else { return nil }
-        let candidates = outputDevices().filter { $0.hasOutput && isBluetooth($0.transport) }
-        guard !candidates.isEmpty else { return nil }
-        let match = candidates.first { normalize($0.name) == target }
-            ?? candidates.first {
-                let name = normalize($0.name)
-                return !name.isEmpty && (name.contains(target) || target.contains(name))
-            }
-        guard let match else { return nil }
+        let candidates = devices().filter { $0.hasOutput && isBluetooth($0.transport) }
+        guard let match = bestMatch(in: candidates, target: target) else { return nil }
         if defaultOutputDeviceID() == match.id { return nil }
         guard setDefaultOutput(match.id) else { return nil }
         return match.name
     }
 
-    static func outputDevices() -> [OutputDevice] {
+    // MARK: input
+
+    /// With preferBuds false the default input moves off the buds whenever
+    /// they are the default, which keeps them on the high quality profile.
+    /// With preferBuds true the buds become the default input. When moving
+    /// off the buds, the fallback device is restored if it still exists.
+    static func enforceInput(
+        preferBuds: Bool,
+        deviceName: String,
+        fallbackID: AudioDeviceID?
+    ) -> String? {
+        let target = normalize(deviceName)
+        guard !target.isEmpty else { return nil }
+        let all = devices()
+        let buds = bestMatch(
+            in: all.filter { $0.hasInput && isBluetooth($0.transport) },
+            target: target)
+        guard let buds else { return nil }
+        let current = defaultInputDeviceID()
+        if preferBuds {
+            guard current != buds.id else { return nil }
+            guard setDefaultInput(buds.id) else { return nil }
+            return buds.name
+        }
+        guard current == buds.id else { return nil }
+        if let fallbackID,
+           let fallback = all.first(where: { $0.id == fallbackID && $0.hasInput }) {
+            guard setDefaultInput(fallback.id) else { return nil }
+            return fallback.name
+        }
+        guard let builtIn = all.first(where: {
+            $0.hasInput && $0.transport == kAudioDeviceTransportTypeBuiltIn
+        }) else {
+            return nil
+        }
+        guard setDefaultInput(builtIn.id) else { return nil }
+        return builtIn.name
+    }
+
+    /// The input device id of the Bluetooth device with the given name.
+    static func inputDeviceID(matching deviceName: String) -> AudioDeviceID? {
+        let target = normalize(deviceName)
+        guard !target.isEmpty else { return nil }
+        return bestMatch(
+            in: devices().filter { $0.hasInput && isBluetooth($0.transport) },
+            target: target)?.id
+    }
+
+    /// Calls the handler whenever the system default input changes, so a
+    /// switch to the buds' mic is corrected right away.
+    static func addDefaultInputListener(handler: @escaping () -> Void) {
+        var address = propertyAddress(kAudioHardwarePropertyDefaultInputDevice)
+        AudioObjectAddPropertyListenerBlock(systemObject, &address, DispatchQueue.main) { _, _ in
+            handler()
+        }
+    }
+
+    // MARK: devices
+
+    static func devices() -> [AudioDevice] {
         var address = propertyAddress(kAudioHardwarePropertyDevices)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(systemObject, &address, 0, nil, &size) == noErr,
@@ -44,16 +101,27 @@ enum AudioOutputGuard {
             return []
         }
         return ids.map { id in
-            OutputDevice(
+            AudioDevice(
                 id: id,
                 name: deviceName(id) ?? "Unknown device",
                 transport: transportType(id),
-                hasOutput: hasOutputChannels(id))
+                hasOutput: hasChannels(id, scope: kAudioObjectPropertyScopeOutput),
+                hasInput: hasChannels(id, scope: kAudioObjectPropertyScopeInput))
         }
     }
 
     static func defaultOutputDeviceID() -> AudioDeviceID? {
-        var address = propertyAddress(kAudioHardwarePropertyDefaultOutputDevice)
+        defaultDeviceID(kAudioHardwarePropertyDefaultOutputDevice)
+    }
+
+    static func defaultInputDeviceID() -> AudioDeviceID? {
+        defaultDeviceID(kAudioHardwarePropertyDefaultInputDevice)
+    }
+
+    private static let systemObject = AudioObjectID(kAudioObjectSystemObject)
+
+    private static func defaultDeviceID(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+        var address = propertyAddress(selector)
         var deviceID = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         let status = AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &deviceID)
@@ -61,7 +129,13 @@ enum AudioOutputGuard {
         return deviceID
     }
 
-    private static let systemObject = AudioObjectID(kAudioObjectSystemObject)
+    private static func bestMatch(in devices: [AudioDevice], target: String) -> AudioDevice? {
+        devices.first { normalize($0.name) == target }
+            ?? devices.first {
+                let name = normalize($0.name)
+                return !name.isEmpty && (name.contains(target) || target.contains(name))
+            }
+    }
 
     private static func propertyAddress(
         _ selector: AudioObjectPropertySelector,
@@ -90,10 +164,8 @@ enum AudioOutputGuard {
         return status == noErr ? transport : 0
     }
 
-    private static func hasOutputChannels(_ id: AudioDeviceID) -> Bool {
-        var address = propertyAddress(
-            kAudioDevicePropertyStreamConfiguration,
-            scope: kAudioObjectPropertyScopeOutput)
+    private static func hasChannels(_ id: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {
+        var address = propertyAddress(kAudioDevicePropertyStreamConfiguration, scope: scope)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr,
               size > 0 else {
@@ -135,6 +207,19 @@ enum AudioOutputGuard {
             UInt32(MemoryLayout<AudioDeviceID>.size),
             &value)
         return outputStatus == noErr && systemStatus == noErr
+    }
+
+    private static func setDefaultInput(_ id: AudioDeviceID) -> Bool {
+        var value = id
+        var address = propertyAddress(kAudioHardwarePropertyDefaultInputDevice)
+        let status = AudioObjectSetPropertyData(
+            systemObject,
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<AudioDeviceID>.size),
+            &value)
+        return status == noErr
     }
 
     private static func normalize(_ text: String) -> String {

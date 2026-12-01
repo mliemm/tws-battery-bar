@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import TWSCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -13,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var bluetoothState = "starting"
     private var candidates: [CandidateInfo] = []
     private var didInitialCheck = false
+    private var lastNonBudsInputID: AudioDeviceID?
 
     private let defaults = UserDefaults.standard
 
@@ -23,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let deviceUUID = "selectedDeviceUUID"
         static let deviceName = "selectedDeviceName"
         static let keepOutput = "keepEarbudsAsOutput"
+        static let useBudsMic = "useEarbudsMicrophone"
     }
 
     // MARK: lifecycle
@@ -33,6 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupMonitor()
         startPollTimer()
         Notifier.shared.setup()
+        AudioRouteGuard.addDefaultInputListener { [weak self] in
+            self?.enforceInputIfNeeded()
+        }
         Log.event("TWS Battery Bar started, version \(Self.appVersion)")
     }
 
@@ -66,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.event("battery values \(values) for \(name)")
             self.warnIfNeeded(values)
             self.enforceOutputIfNeeded(deviceName: name)
+            self.enforceInputIfNeeded()
             self.updateStatusItem()
         }
         monitor.onAttemptFailed = { [weak self] reason in
@@ -135,8 +142,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func enforceOutputIfNeeded(deviceName: String) {
         guard storedBool(Keys.keepOutput, defaultValue: true) else { return }
-        if let switched = AudioOutputGuard.restoreOutput(matching: deviceName) {
+        if let switched = AudioRouteGuard.restoreOutput(matching: deviceName) {
             Log.event("default output switched to \(switched)")
+        }
+    }
+
+    /// Keeps the default input off the buds unless the user asked for their
+    /// mic, so the buds stay on the high quality audio profile.
+    private func enforceInputIfNeeded() {
+        guard let name = monitor.selectedName, !name.isEmpty else { return }
+        let preferBuds = storedBool(Keys.useBudsMic, defaultValue: false)
+        if let current = AudioRouteGuard.defaultInputDeviceID(),
+           current != AudioRouteGuard.inputDeviceID(matching: name) {
+            lastNonBudsInputID = current
+        }
+        if let switched = AudioRouteGuard.enforceInput(
+            preferBuds: preferBuds,
+            deviceName: name,
+            fallbackID: lastNonBudsInputID) {
+            Log.event("default input switched to \(switched)")
         }
     }
 
@@ -232,6 +256,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         outputRow.target = self
         outputRow.state = storedBool(Keys.keepOutput, defaultValue: true) ? .on : .off
         menu.addItem(outputRow)
+        let micRow = NSMenuItem(
+            title: "Use earbuds microphone",
+            action: #selector(useBudsMicClicked(_:)),
+            keyEquivalent: "")
+        micRow.target = self
+        micRow.state = storedBool(Keys.useBudsMic, defaultValue: false) ? .on : .off
+        menu.addItem(micRow)
         addItem("About", action: #selector(aboutClicked))
         addItem("Quit", action: #selector(quitClicked))
     }
@@ -449,6 +480,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let next = !storedBool(Keys.keepOutput, defaultValue: true)
         defaults.set(next, forKey: Keys.keepOutput)
         sender.state = next ? .on : .off
+    }
+
+    @objc private func useBudsMicClicked(_ sender: NSMenuItem) {
+        let next = !storedBool(Keys.useBudsMic, defaultValue: false)
+        defaults.set(next, forKey: Keys.useBudsMic)
+        sender.state = next ? .on : .off
+        enforceInputIfNeeded()
     }
 
     @objc private func aboutClicked() {

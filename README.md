@@ -12,6 +12,7 @@ A macOS menu bar app that shows the battery level of Bluetooth LE earbuds and wa
 - Posts a macOS notification below the low threshold (default 20%) and again below the critical threshold (default 10%), once per charge cycle
 - Polls on a timer (default every 5 minutes), on Check Now, and whenever the menu is opened
 - Puts the earbuds back as the default audio output when they are connected but macOS left sound on the built-in speakers (toggle in the menu)
+- Keeps the default input off the earbuds so they stay on the high quality audio profile, with a Use earbuds microphone toggle for calls away from the laptop
 - Picks the device automatically when it is connected for audio, with a Device submenu to override
 - Optional launch at login
 - The BLE path connects, reads, disconnects on each check, so the BLE link stays free for the vendor phone app
@@ -61,6 +62,7 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 - With three battery values the app labels them Left, Right, Case in the order the device reports them. A few models report them in a different order; the labels may then be swapped, but the warnings always use the lowest of the first two values.
 - The menu bar always shows the minimum of the first two values, which for standard layouts is the weakest earbud.
 - The output guard runs on every check. If you deliberately listen on the laptop speakers while the buds sit connected, turn off Keep earbuds as output in the menu.
+- The microphone guard watches the system default input and moves it off the buds right away, so apps that follow the default keep the buds on A2DP. Apps that pick the buds' mic explicitly can still switch them to the call profile. Turn on Use earbuds microphone when you are away from the laptop and need their mic.
 - The OPPO Enco Buds2 Pro exposes its control channel as the oppointeraction service; the app reads left, right and case from it and falls back to the single system value when the channel is unavailable.
 
 ## License
