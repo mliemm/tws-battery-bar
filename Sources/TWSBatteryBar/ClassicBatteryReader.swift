@@ -4,7 +4,7 @@ import ObjectiveC
 
 struct ClassicBatteryReading {
     let name: String
-    let values: [Int]
+    let values: [BatteryValue]
 }
 
 /// Reads the battery percentage that macOS itself received from connected
@@ -42,14 +42,18 @@ enum ClassicBatteryReader {
         let left = percent(device, "batteryPercentLeft")
         let right = percent(device, "batteryPercentRight")
         let caseValue = percent(device, "batteryPercentCase")
-        if left > 0 || right > 0 || caseValue > 0 {
-            return ClassicBatteryReading(
-                name: name,
-                values: [left, right, caseValue].filter { $0 > 0 })
+        var values: [BatteryValue] = []
+        if left > 0 { values.append(BatteryValue(label: "Left", percent: left)) }
+        if right > 0 { values.append(BatteryValue(label: "Right", percent: right)) }
+        if caseValue > 0 { values.append(BatteryValue(label: "Case", percent: caseValue)) }
+        if !values.isEmpty {
+            return ClassicBatteryReading(name: name, values: values)
         }
         let single = percent(device, "batteryPercentSingle")
         if single > 0, single <= 100 {
-            return ClassicBatteryReading(name: name, values: [single])
+            return ClassicBatteryReading(
+                name: name,
+                values: [BatteryValue(label: "Battery", percent: single)])
         }
         return nil
     }

@@ -2,6 +2,11 @@ import CoreBluetooth
 import Foundation
 import IOBluetooth
 
+struct BatteryValue: Equatable {
+    let label: String
+    let percent: Int
+}
+
 struct CandidateInfo: Identifiable, Equatable {
     let id: String
     let name: String
@@ -16,7 +21,7 @@ struct CandidateInfo: Identifiable, Equatable {
 final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var onBluetoothState: ((String) -> Void)?
     var onCandidates: (([CandidateInfo]) -> Void)?
-    var onReading: ((String, [Int]) -> Void)?
+    var onReading: ((String, [BatteryValue]) -> Void)?
     var onAttemptFailed: ((String) -> Void)?
     var onDeviceChosen: ((String, String) -> Void)?
     var onDisconnected: ((String) -> Void)?
@@ -114,8 +119,16 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             guard let self else { return }
             defer { self.oppoReadInFlight = false }
             if let reading = await self.oppoClient.readBattery(device: device) {
-                let values = [reading.left?.percent, reading.right?.percent, reading.caseLevel?.percent]
-                    .compactMap { $0 }
+                var values: [BatteryValue] = []
+                if let left = reading.left {
+                    values.append(BatteryValue(label: "Left", percent: left.percent))
+                }
+                if let right = reading.right {
+                    values.append(BatteryValue(label: "Right", percent: right.percent))
+                }
+                if let caseLevel = reading.caseLevel {
+                    values.append(BatteryValue(label: "Case", percent: caseLevel.percent))
+                }
                 if !values.isEmpty {
                     self.reportReading(name: name, values: values, source: "oppo")
                     return
@@ -129,14 +142,15 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         }
     }
 
-    private func reportReading(name: String, values: [Int], source: String) {
+    private func reportReading(name: String, values: [BatteryValue], source: String) {
         if selectedName != name {
             selectedName = name
             onDeviceChosen?("", name)
         }
         stopScan()
         lastReportedDisconnect = nil
-        Log.event("\(source) reading \(values) for \(name)")
+        let summary = values.map { "\($0.label) \($0.percent)" }.joined(separator: ", ")
+        Log.event("\(source) reading [\(summary)] for \(name)")
         if let device = connectedDevice(matching: name) {
             watchForDisconnect(device, name: name)
         }
@@ -511,7 +525,9 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         if let peripheral, peripheral.state != .disconnected {
             manager.cancelPeripheralConnection(peripheral)
         }
-        let values = (0..<batteryCharacteristics.count).compactMap { collectedValues[$0] }
+        let values = (0..<batteryCharacteristics.count).compactMap { index in
+            collectedValues[index].map { BatteryValue(label: Self.bleLabel(index), percent: $0) }
+        }
         if values.isEmpty {
             for line in serviceCharacteristicLog {
                 Log.event("gatt: \(line)")
@@ -529,6 +545,15 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         }
         if allSettled {
             finishAttempt()
+        }
+    }
+
+    private static func bleLabel(_ index: Int) -> String {
+        switch index {
+        case 0: return "Left"
+        case 1: return "Right"
+        case 2: return "Case"
+        default: return "Battery \(index + 1)"
         }
     }
 

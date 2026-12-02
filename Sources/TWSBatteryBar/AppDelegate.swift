@@ -8,7 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var monitor: BatteryMonitor!
     private var tracker = LowBatteryTracker(lowThreshold: 20, criticalThreshold: 10)
     private var pollTimer: Timer?
-    private var readings: [Int] = []
+    private var readings: [BatteryValue] = []
     private var lastCheck: Date?
     private var lastError: String?
     private var disconnected = false
@@ -71,7 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.disconnected = false
             self.lastError = nil
             self.defaults.set(name, forKey: Keys.deviceName)
-            Log.event("battery values \(values) for \(name)")
+            let summary = values.map { "\($0.label) \($0.percent)" }.joined(separator: ", ")
+            Log.event("battery values [\(summary)] for \(name)")
             self.warnIfNeeded(values)
             self.enforceOutputIfNeeded(deviceName: name)
             self.enforceInputIfNeeded()
@@ -125,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: warnings
 
-    private func warnIfNeeded(_ values: [Int]) {
+    private func warnIfNeeded(_ values: [BatteryValue]) {
         guard let level = headlineBattery(values) else { return }
         let name = monitor.selectedName ?? "Earbuds"
         if let event = tracker.evaluate(level) {
@@ -142,11 +143,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// The lowest of the first two reported values, which is the earbuds
-    /// pair; the case value, when reported, sits in third place.
-    private func headlineBattery(_ values: [Int]) -> Int? {
-        guard !values.isEmpty else { return nil }
-        return values.prefix(2).min()
+    /// The lowest earbud value, so a single connected bud still drives the
+    /// warning. Falls back to the case when no bud value is reported.
+    private func headlineBattery(_ values: [BatteryValue]) -> Int? {
+        let buds = values
+            .filter { $0.label == "Left" || $0.label == "Right" }
+            .map(\.percent)
+        if let lowest = buds.min() { return lowest }
+        return values.first?.percent
     }
 
     // MARK: audio output
@@ -233,9 +237,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if readings.isEmpty {
             addInfo(lastError ?? waitingLine())
         } else {
-            let labels = Self.labels(for: readings.count)
-            for (index, value) in readings.enumerated() {
-                addInfo("\(labels[index]): \(value)%")
+            for value in readings {
+                addInfo("\(value.label): \(value.percent)%")
+            }
+            let labels = Set(readings.map(\.label))
+            if labels.contains("Right"), !labels.contains("Left") {
+                addInfo("Left: not connected")
+            } else if labels.contains("Left"), !labels.contains("Right") {
+                addInfo("Right: not connected")
             }
         }
         if let lastCheck {
@@ -414,13 +423,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func addInfo(_ title: String) {
         _ = addItem(title, action: nil)
-    }
-
-    private static func labels(for count: Int) -> [String] {
-        let base = ["Left", "Right", "Case"]
-        return (0..<count).map { index in
-            index < base.count ? base[index] : "Battery \(index + 1)"
-        }
     }
 
     private static let clockFormatter: DateFormatter = {
