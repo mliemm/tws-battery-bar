@@ -2,6 +2,9 @@ import AppKit
 import CoreAudio
 import TWSCore
 
+@_silgen_name("IOBluetoothPreferenceSetControllerPowerState")
+private func IOBluetoothPreferenceSetControllerPowerState(_ state: Int32)
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
@@ -293,6 +296,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyEquivalent: "")
         reconnectRow.target = self
         menu.addItem(reconnectRow)
+        let powerRow = NSMenuItem(
+            title: bluetoothState == "on" ? "Turn Bluetooth off" : "Turn Bluetooth on",
+            action: #selector(bluetoothPowerClicked),
+            keyEquivalent: "")
+        powerRow.target = self
+        menu.addItem(powerRow)
         addItem("About", action: #selector(aboutClicked))
         addItem("Quit", action: #selector(quitClicked))
     }
@@ -517,6 +526,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func reconnectClicked() {
         monitor.reconnectBuds()
+    }
+
+    @objc private func bluetoothPowerClicked() {
+        let turnOff = bluetoothState == "on"
+        Log.event("bluetooth power \(turnOff ? "off" : "on") requested")
+        IOBluetoothPreferenceSetControllerPowerState(turnOff ? 0 : 1)
     }
 
     @objc private func aboutClicked() {
