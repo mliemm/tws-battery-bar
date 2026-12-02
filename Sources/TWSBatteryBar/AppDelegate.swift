@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var readings: [Int] = []
     private var lastCheck: Date?
     private var lastError: String?
+    private var disconnected = false
     private var bluetoothState = "starting"
     private var candidates: [CandidateInfo] = []
     private var didInitialCheck = false
@@ -67,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.onReading = { [weak self] name, values in
             guard let self else { return }
             self.readings = values
+            self.disconnected = false
             self.lastError = nil
             self.defaults.set(name, forKey: Keys.deviceName)
             Log.event("battery values \(values) for \(name)")
@@ -93,6 +95,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.readings = []
             self.lastError = nil
             Log.event("device chosen: \(name)")
+        }
+        monitor.onDisconnected = { [weak self] name in
+            guard let self else { return }
+            self.readings = []
+            self.disconnected = true
+            self.lastError = "Disconnected"
+            self.tracker.reset()
+            Log.event("device disconnected: \(name)")
+            self.updateStatusItem()
         }
     }
 
@@ -182,12 +193,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusItem() {
         guard let button = statusItem?.button else { return }
-        if let level = headlineBattery(readings) {
-            button.title = "\(level)%"
+        let level = disconnected ? nil : headlineBattery(readings)
+        let title = disconnected ? "Off" : (level.map { "\($0)%" } ?? "")
+        if button.title != title {
+            Log.event("status title: \(title.isEmpty ? "(empty)" : title)")
+        }
+        button.title = title
+        if let level {
             let critical = storedInt(Keys.critical, defaultValue: 10)
             button.contentTintColor = level <= critical ? NSColor.systemRed : nil
         } else {
-            button.title = ""
             button.contentTintColor = nil
         }
     }

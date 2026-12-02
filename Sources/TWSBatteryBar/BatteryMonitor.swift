@@ -19,6 +19,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     var onReading: ((String, [Int]) -> Void)?
     var onAttemptFailed: ((String) -> Void)?
     var onDeviceChosen: ((String, String) -> Void)?
+    var onDisconnected: ((String) -> Void)?
 
     var selectedUUIDString: String? {
         didSet {
@@ -49,6 +50,10 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var classicNamesRefreshed: Date?
     private let oppoClient = OppoRFCOMMClient()
     private var oppoReadInFlight = false
+    private var disconnectNotification: IOBluetoothUserNotification?
+    private var disconnectDeviceName: String?
+    private var connectNotification: IOBluetoothUserNotification?
+    private var lastReportedDisconnect: String?
 
     static let batteryServiceUUID = CBUUID(string: "180F")
     static let batteryLevelUUID = CBUUID(string: "2A19")
@@ -56,6 +61,14 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     override init() {
         super.init()
         manager = CBCentralManager(delegate: self, queue: .main)
+        connectNotification = IOBluetoothDevice.register(
+            forConnectNotifications: self,
+            selector: #selector(deviceConnected(_:device:)))
+    }
+
+    deinit {
+        disconnectNotification?.unregister()
+        connectNotification?.unregister()
     }
 
     // MARK: commands
@@ -67,6 +80,10 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     func checkNow() {
         guard manager.state == .poweredOn else { return }
         refreshConnectedClassicNames()
+        if !attempting, let name = selectedName, !name.isEmpty, !isSelectedDeviceConnected(name) {
+            reportDisconnected(name: name)
+            return
+        }
         let classic = ClassicBatteryReader.read(preferredName: selectedName)
         if let device = oppoDevice(preferredName: selectedName ?? classic?.name) {
             readOppoBattery(device: device, classic: classic)
@@ -92,6 +109,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         guard !oppoReadInFlight else { return }
         oppoReadInFlight = true
         let name = (device.name as String?) ?? classic?.name ?? "Earbuds"
+        watchForDisconnect(device, name: name)
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.oppoReadInFlight = false }
@@ -117,8 +135,73 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             onDeviceChosen?("", name)
         }
         stopScan()
+        lastReportedDisconnect = nil
         Log.event("\(source) reading \(values) for \(name)")
+        if let device = connectedDevice(matching: name) {
+            watchForDisconnect(device, name: name)
+        }
         onReading?(name, values)
+    }
+
+    // MARK: connection state
+
+    private func isSelectedDeviceConnected(_ name: String) -> Bool {
+        if connectedDevice(matching: name) != nil { return true }
+        if let peripheral = savedPeripheral(),
+           peripheral.state == .connected || peripheral.state == .connecting {
+            return true
+        }
+        return false
+    }
+
+    private func connectedDevice(matching name: String) -> IOBluetoothDevice? {
+        let paired = IOBluetoothDevice.pairedDevices() ?? []
+        let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
+        return devices.first { $0.isConnected() && nameMatches(bestName(for: $0), name) }
+    }
+
+    private func bestName(for device: IOBluetoothDevice) -> String {
+        let name = (device.name as String?) ?? (device.nameOrAddress as String?)
+        guard let name, !name.isEmpty else { return "Unnamed device" }
+        return name
+    }
+
+    private func watchForDisconnect(_ device: IOBluetoothDevice, name: String) {
+        if disconnectDeviceName == name, disconnectNotification != nil { return }
+        disconnectNotification?.unregister()
+        disconnectDeviceName = name
+        disconnectNotification = device.register(
+            forDisconnectNotification: self,
+            selector: #selector(deviceDisconnected(_:device:)))
+        Log.event("watching for disconnect of \(name)")
+    }
+
+    @objc private func deviceDisconnected(
+        _ notification: IOBluetoothUserNotification,
+        device: IOBluetoothDevice
+    ) {
+        let name = (device.name as String?) ?? disconnectDeviceName ?? selectedName ?? "Earbuds"
+        disconnectNotification = nil
+        disconnectDeviceName = nil
+        reportDisconnected(name: name)
+    }
+
+    @objc private func deviceConnected(
+        _ notification: IOBluetoothUserNotification,
+        device: IOBluetoothDevice
+    ) {
+        let name = bestName(for: device)
+        Log.event("connected: \(name)")
+        if let selectedName, !selectedName.isEmpty, !nameMatches(name, selectedName) { return }
+        checkNow()
+    }
+
+    private func reportDisconnected(name: String) {
+        if lastReportedDisconnect == name { return }
+        lastReportedDisconnect = name
+        stopScan()
+        Log.event("disconnected: \(name)")
+        onDisconnected?(name)
     }
 
     private func oppoDevice(preferredName: String?) -> IOBluetoothDevice? {
@@ -507,6 +590,9 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         guard peripheral === target else { return }
         if attempting {
             finishAttempt(failureReason: "the connection dropped before a battery level arrived")
+        } else {
+            let name = targetName.isEmpty ? (selectedName ?? "Earbuds") : targetName
+            reportDisconnected(name: name)
         }
     }
 
