@@ -150,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// warning. Falls back to the case when no bud value is reported.
     private func headlineBattery(_ values: [BatteryValue]) -> Int? {
         let buds = values
-            .filter { $0.label == "Left" || $0.label == "Right" }
+            .filter { $0.label != "Case" }
             .map(\.percent)
         if let lowest = buds.min() { return lowest }
         return values.first?.percent

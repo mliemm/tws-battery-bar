@@ -1,6 +1,7 @@
 import CoreBluetooth
 import Foundation
 import IOBluetooth
+import TWSCore
 
 struct BatteryValue: Equatable {
     let label: String
@@ -130,6 +131,12 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                     values.append(BatteryValue(label: "Case", percent: caseLevel.percent))
                 }
                 if !values.isEmpty {
+                    if values.count == 1,
+                       let systemLevel = BatteryMerge.pairLevel(
+                           bud: values[0].percent,
+                           system: classic?.values.first?.percent) {
+                        values.append(BatteryValue(label: "Battery", percent: systemLevel))
+                    }
                     self.reportReading(name: name, values: values, source: "oppo")
                     return
                 }
