@@ -26,6 +26,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     var onAttemptFailed: ((String) -> Void)?
     var onDeviceChosen: ((String, String) -> Void)?
     var onDisconnected: ((String) -> Void)?
+    var onConnected: (() -> Void)?
 
     var selectedUUIDString: String? {
         didSet {
@@ -144,6 +145,9 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             if let classic {
                 self.reportReading(name: classic.name, values: classic.values, source: "classic")
             } else {
+                // The link is up but no level came back: clear a stale Off.
+                self.lastReportedDisconnect = nil
+                self.onConnected?()
                 self.startScan()
             }
         }

@@ -100,6 +100,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.lastError = nil
             Log.event("device chosen: \(name)")
         }
+        monitor.onConnected = { [weak self] in
+            guard let self, self.disconnected else { return }
+            self.disconnected = false
+            self.lastError = nil
+            self.updateStatusItem()
+        }
         monitor.onDisconnected = { [weak self] name in
             guard let self else { return }
             self.readings = []
