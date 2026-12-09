@@ -9,7 +9,7 @@ import OppoBudsProtocol
 /// Reads per bud and case battery from OPPO, OnePlus and realme earbuds over
 /// the Melody RFCOMM service on the classic link, so it works while the buds
 /// stream audio.
-final class OppoRFCOMMClient: NSObject {
+final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
     static let melodyServiceUUID: IOBluetoothSDPUUID = {
         let bytes: [UInt8] = [
             0x00, 0x00, 0x07, 0x9A, 0xD1, 0x02, 0x11, 0xE1,
@@ -22,6 +22,7 @@ final class OppoRFCOMMClient: NSObject {
     private var decoder = OppoFrameDecoder()
     private var continuation: CheckedContinuation<OppoBatteryReading?, Never>?
     private var timeoutWork: DispatchWorkItem?
+    private var stage = "idle"
 
     /// True when the name looks like an OPPO family earbud.
     static func isCandidate(name: String) -> Bool {
@@ -33,8 +34,9 @@ final class OppoRFCOMMClient: NSObject {
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             decoder = OppoFrameDecoder()
+            stage = "sdp"
             let work = DispatchWorkItem { [weak self] in
-                Log.event("oppo read timed out")
+                Log.event("oppo read timed out (stage=\(self?.stage ?? "unknown"))")
                 self?.finish(nil)
             }
             timeoutWork = work
@@ -51,9 +53,11 @@ final class OppoRFCOMMClient: NSObject {
         timeoutWork?.cancel()
         timeoutWork = nil
         if let channel {
+            channel.setDelegate(nil)
             channel.close()
         }
         channel = nil
+        stage = "idle"
         let continuation = self.continuation
         self.continuation = nil
         continuation?.resume(returning: reading)
@@ -71,6 +75,7 @@ final class OppoRFCOMMClient: NSObject {
             finish(nil)
             return
         }
+        stage = "rfcomm_open(ch=\(channelID))"
         var newChannel: IOBluetoothRFCOMMChannel?
         let result = device.openRFCOMMChannelAsync(&newChannel, withChannelID: channelID, delegate: self)
         guard result == kIOReturnSuccess, let newChannel else {
@@ -109,6 +114,7 @@ final class OppoRFCOMMClient: NSObject {
             finish(nil)
             return
         }
+        stage = "waiting_data"
         var frame = OppoFrame(command: OppoCommand.battery).encoded()
         let result = frame.withUnsafeMutableBytes { buffer in
             rfcommChannel.writeSync(buffer.baseAddress, length: UInt16(buffer.count))

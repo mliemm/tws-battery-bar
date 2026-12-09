@@ -61,6 +61,12 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var disconnectDeviceName: String?
     private var connectNotification: IOBluetoothUserNotification?
     private var lastReportedDisconnect: String?
+    private var pendingConnectCheck: DispatchWorkItem?
+
+    /// Wait for HFP/A2DP/SDP negotiation and initial battery reporting to
+    /// settle after ACL connect; opening RFCOMM immediately can wedge
+    /// bluetoothd's RFCOMM channel for the rest of the connection.
+    private static let connectSettleDelay: TimeInterval = 2.5
 
     static let batteryServiceUUID = CBUUID(string: "180F")
     static let batteryLevelUUID = CBUUID(string: "2A19")
@@ -74,6 +80,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     deinit {
+        pendingConnectCheck?.cancel()
         disconnectNotification?.unregister()
         connectNotification?.unregister()
     }
@@ -132,18 +139,20 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                     values.append(BatteryValue(label: "Case", percent: caseLevel.percent))
                 }
                 if !values.isEmpty {
+                    let latestClassic = ClassicBatteryReader.read(preferredName: self.selectedName ?? name) ?? classic
                     if values.count == 1,
                        let systemLevel = BatteryMerge.pairLevel(
                            bud: values[0].percent,
-                           system: classic?.values.first?.percent) {
+                           system: latestClassic?.values.first?.percent) {
                         values.append(BatteryValue(label: "Battery", percent: systemLevel))
                     }
                     self.reportReading(name: name, values: values, source: "oppo")
                     return
                 }
             }
-            if let classic {
-                self.reportReading(name: classic.name, values: classic.values, source: "classic")
+            let latestClassic = ClassicBatteryReader.read(preferredName: self.selectedName ?? name) ?? classic
+            if let latestClassic {
+                self.reportReading(name: latestClassic.name, values: latestClassic.values, source: "classic")
             } else {
                 // The link is up but no level came back: clear a stale Off.
                 self.lastReportedDisconnect = nil
@@ -218,10 +227,21 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         let name = bestName(for: device)
         Log.event("connected: \(name)")
         if let selectedName, !selectedName.isEmpty, !nameMatches(name, selectedName) { return }
-        checkNow()
+        guard manager.state == .poweredOn else { return }
+        lastReportedDisconnect = nil
+        onConnected?()
+        pendingConnectCheck?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.pendingConnectCheck = nil
+            self?.checkNow()
+        }
+        pendingConnectCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.connectSettleDelay, execute: work)
     }
 
     private func reportDisconnected(name: String) {
+        pendingConnectCheck?.cancel()
+        pendingConnectCheck = nil
         if lastReportedDisconnect == name { return }
         lastReportedDisconnect = name
         stopScan()

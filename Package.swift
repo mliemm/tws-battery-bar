@@ -21,6 +21,7 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("CoreBluetooth"),
                 .linkedFramework("IOBluetooth"),
+                .linkedFramework("IOKit"),
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("ServiceManagement"),
             ]

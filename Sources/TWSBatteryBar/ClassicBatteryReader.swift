@@ -1,6 +1,9 @@
+import Darwin
 import Foundation
 import IOBluetooth
+import IOKit.ps
 import ObjectiveC
+import TWSCore
 
 struct ClassicBatteryReading {
     let name: String
@@ -8,14 +11,56 @@ struct ClassicBatteryReading {
 }
 
 /// Reads the battery percentage that macOS itself received from connected
-/// classic Bluetooth devices. Headsets report it over their audio profiles,
-/// and macOS stores it in private IOBluetoothDevice getters. The getters
-/// are verified for presence and return type before every call; 0 means
-/// the device has reported nothing for that battery.
+/// classic Bluetooth devices. Prefers live IOKit accessory power sources
+/// (published by bluetoothd for Control Center and the Batteries widget),
+/// falling back to private IOBluetoothDevice getters when absent.
 enum ClassicBatteryReader {
     private static let audioVideoMajorClass: BluetoothDeviceClassMajor = 0x04
+    /// kIOPSSourceTypeAccessories in IOKit Power Sources.
+    private static let accessoryPowerSourceType: Int32 = 4
+
+    private typealias CopyPowerSourcesByTypeFn = @convention(c) (Int32) -> Unmanaged<CFTypeRef>?
+
+    private static let copyPowerSourcesByType: CopyPowerSourcesByTypeFn? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "IOPSCopyPowerSourcesByType") else {
+            return nil
+        }
+        return unsafeBitCast(symbol, to: CopyPowerSourcesByTypeFn.self)
+    }()
 
     static func read(preferredName: String?) -> ClassicBatteryReading? {
+        if let accessory = readAccessoryPowerSource(preferredName: preferredName) {
+            return accessory
+        }
+        return readIOBluetoothGetters(preferredName: preferredName)
+    }
+
+    private static func readAccessoryPowerSource(preferredName: String?) -> ClassicBatteryReading? {
+        let blob: CFTypeRef?
+        if let fn = copyPowerSourcesByType {
+            blob = fn(accessoryPowerSourceType)?.takeRetainedValue()
+        } else {
+            blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue()
+        }
+        guard let blob,
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef]
+        else { return nil }
+
+        let descriptions: [[String: Any]] = list.compactMap { source in
+            IOPSGetPowerSourceDescription(blob, source)?.takeUnretainedValue() as? [String: Any]
+        }
+        guard let parsed = AccessoryPowerSourceParser.parse(
+            descriptions: descriptions,
+            preferredName: preferredName
+        ) else { return nil }
+
+        return ClassicBatteryReading(
+            name: parsed.name,
+            values: parsed.values.map { BatteryValue(label: $0.label, percent: $0.percent) }
+        )
+    }
+
+    private static func readIOBluetoothGetters(preferredName: String?) -> ClassicBatteryReading? {
         let paired = IOBluetoothDevice.pairedDevices() ?? []
         let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
 
