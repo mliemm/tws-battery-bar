@@ -10,6 +10,15 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     var isSupported: Bool { Bundle.main.bundleIdentifier != nil }
     var isDenied: Bool { denied }
 
+    func refreshStatus() {
+        guard let center else { return }
+        center.getNotificationSettings { [weak self] settings in
+            DispatchQueue.main.async {
+                self?.denied = settings.authorizationStatus == .denied
+            }
+        }
+    }
+
     func setup() {
         guard isSupported, center == nil else { return }
         let center = UNUserNotificationCenter.current()

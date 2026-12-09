@@ -57,16 +57,20 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var classicNamesRefreshed: Date?
     private let oppoClient = OppoRFCOMMClient()
     private var oppoReadInFlight = false
+    private var consecutiveRfcommOpenTimeouts = 0
     private var disconnectNotification: IOBluetoothUserNotification?
     private var disconnectDeviceName: String?
     private var connectNotification: IOBluetoothUserNotification?
     private var lastReportedDisconnect: String?
     private var pendingConnectCheck: DispatchWorkItem?
+    private var reconnectingDevice: IOBluetoothDevice?
+    private var reconnectRetryPending = false
 
     /// Wait for HFP/A2DP/SDP negotiation and initial battery reporting to
     /// settle after ACL connect; opening RFCOMM immediately can wedge
     /// bluetoothd's RFCOMM channel for the rest of the connection.
     private static let connectSettleDelay: TimeInterval = 2.5
+    private static let maxRfcommOpenTimeoutsPerConnection = 2
 
     static let batteryServiceUUID = CBUUID(string: "180F")
     static let batteryLevelUUID = CBUUID(string: "2A19")
@@ -100,6 +104,18 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         }
         let classic = ClassicBatteryReader.read(preferredName: selectedName)
         if let device = oppoDevice(preferredName: selectedName ?? classic?.name) {
+            if consecutiveRfcommOpenTimeouts >= Self.maxRfcommOpenTimeoutsPerConnection {
+                let name = (device.name as String?) ?? classic?.name ?? "Earbuds"
+                watchForDisconnect(device, name: name)
+                if let classic {
+                    reportReading(name: classic.name, values: classic.values, source: "classic")
+                } else {
+                    lastReportedDisconnect = nil
+                    onConnected?()
+                    startScan()
+                }
+                return
+            }
             readOppoBattery(device: device, classic: classic)
             return
         }
@@ -127,7 +143,10 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.oppoReadInFlight = false }
-            if let reading = await self.oppoClient.readBattery(device: device) {
+            let outcome = await self.oppoClient.readBattery(device: device)
+            switch outcome {
+            case .reading(let reading):
+                self.consecutiveRfcommOpenTimeouts = 0
                 var values: [BatteryValue] = []
                 if let left = reading.left {
                     values.append(BatteryValue(label: "Left", percent: left.percent))
@@ -149,6 +168,13 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                     self.reportReading(name: name, values: values, source: "oppo")
                     return
                 }
+            case .rfcommOpenTimedOut:
+                self.consecutiveRfcommOpenTimeouts += 1
+                if self.consecutiveRfcommOpenTimeouts == Self.maxRfcommOpenTimeoutsPerConnection {
+                    Log.event("oppo rfcomm open repeatedly timed out; using system battery until reconnect")
+                }
+            case .failed:
+                break
             }
             let latestClassic = ClassicBatteryReader.read(preferredName: self.selectedName ?? name) ?? classic
             if let latestClassic {
@@ -227,6 +253,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         let name = bestName(for: device)
         Log.event("connected: \(name)")
         if let selectedName, !selectedName.isEmpty, !nameMatches(name, selectedName) { return }
+        consecutiveRfcommOpenTimeouts = 0
         guard manager.state == .poweredOn else { return }
         lastReportedDisconnect = nil
         onConnected?()
@@ -242,6 +269,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private func reportDisconnected(name: String) {
         pendingConnectCheck?.cancel()
         pendingConnectCheck = nil
+        consecutiveRfcommOpenTimeouts = 0
         if lastReportedDisconnect == name { return }
         lastReportedDisconnect = name
         stopScan()
@@ -279,6 +307,14 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     func forgetDevice() {
+        pendingConnectCheck?.cancel()
+        pendingConnectCheck = nil
+        clearCurrentAttempt()
+        disconnectNotification?.unregister()
+        disconnectNotification = nil
+        disconnectDeviceName = nil
+        lastReportedDisconnect = nil
+        consecutiveRfcommOpenTimeouts = 0
         selectedUUIDString = nil
         selectedName = nil
         candidateInfos = []
@@ -291,25 +327,64 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     /// Closes and reopens the classic link so the buds renegotiate A2DP
-    /// after an app pulled them onto the call profile.
+    /// after an app pulled them onto the call profile, or opens the link
+    /// directly when the earbuds are currently disconnected.
     func reconnectBuds() {
-        guard let device = oppoDevice(preferredName: selectedName) ?? connectedAudioDevice() else {
-            Log.event("reconnect skipped: no connected earbuds")
+        guard let device = oppoDevice(preferredName: selectedName)
+            ?? connectedAudioDevice()
+            ?? pairedDevice(preferredName: selectedName)
+            ?? pairedAudioDevice()
+        else {
+            Log.event("reconnect skipped: no paired earbuds found")
             return
         }
-        let name = (device.name as String?) ?? "device"
-        Log.event("reconnecting \(name) to restore the high quality profile")
-        let closeStatus = device.closeConnection()
-        Log.event("disconnect status: \(closeStatus)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            let openStatus = device.openConnection()
-            Log.event("reconnect status: \(openStatus)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                if !device.isConnected() {
-                    let retryStatus = device.openConnection()
-                    Log.event("reconnect retry status: \(retryStatus)")
+        let name = bestName(for: device)
+        consecutiveRfcommOpenTimeouts = 0
+        if device.isConnected() {
+            Log.event("reconnecting \(name) to restore the high quality profile")
+            let closeStatus = device.closeConnection()
+            Log.event("disconnect status: \(closeStatus)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.openConnectionAsync(device, allowRetry: true)
+            }
+        } else {
+            Log.event("connecting \(name)")
+            openConnectionAsync(device, allowRetry: true)
+        }
+    }
+
+    private func openConnectionAsync(_ device: IOBluetoothDevice, allowRetry: Bool) {
+        reconnectingDevice = device
+        reconnectRetryPending = allowRetry
+        let status = device.openConnection(self)
+        if status != kIOReturnSuccess {
+            Log.event("reconnect start failed: \(status)")
+            reconnectingDevice = nil
+            reconnectRetryPending = false
+        }
+    }
+
+    @objc func connectionComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
+        guard device === reconnectingDevice else { return }
+        Log.event("reconnect status: \(status)")
+        if status != kIOReturnSuccess, reconnectRetryPending {
+            reconnectRetryPending = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, let target = self.reconnectingDevice else { return }
+                let retryStart = target.openConnection(self)
+                if retryStart != kIOReturnSuccess {
+                    Log.event("reconnect retry failed to start: \(retryStart)")
+                    self.reconnectingDevice = nil
                 }
-                self?.checkNow()
+            }
+            return
+        }
+        reconnectingDevice = nil
+        reconnectRetryPending = false
+        if status == kIOReturnSuccess {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.connectSettleDelay) { [weak self] in
+                guard let self, self.pendingConnectCheck == nil else { return }
+                self.checkNow()
             }
         }
     }
@@ -318,6 +393,19 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         let paired = IOBluetoothDevice.pairedDevices() ?? []
         let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
         return devices.first { $0.isConnected() && $0.deviceClassMajor == Self.audioVideoMajorClass }
+    }
+
+    private func pairedDevice(preferredName: String?) -> IOBluetoothDevice? {
+        guard let preferredName, !preferredName.isEmpty else { return nil }
+        let paired = IOBluetoothDevice.pairedDevices() ?? []
+        let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
+        return devices.first { nameMatches(bestName(for: $0), preferredName) }
+    }
+
+    private func pairedAudioDevice() -> IOBluetoothDevice? {
+        let paired = IOBluetoothDevice.pairedDevices() ?? []
+        let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
+        return devices.first { $0.deviceClassMajor == Self.audioVideoMajorClass }
     }
 
     // MARK: name and matching helpers
@@ -593,6 +681,14 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         let text = stateDescription(central.state)
         Log.event("bluetooth state: \(text)")
+        if central.state != .poweredOn {
+            pendingConnectCheck?.cancel()
+            pendingConnectCheck = nil
+            stopScan()
+            clearCurrentAttempt()
+            consecutiveRfcommOpenTimeouts = 0
+            lastReportedDisconnect = nil
+        }
         onBluetoothState?(text)
         if central.state == .poweredOn, selectedUUIDString == nil, selectedName == nil, !scanning {
             startScan()

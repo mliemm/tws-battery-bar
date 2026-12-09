@@ -58,10 +58,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.selectedName = defaults.string(forKey: Keys.deviceName)
         monitor.onBluetoothState = { [weak self] state in
             guard let self else { return }
+            let previous = self.bluetoothState
             self.bluetoothState = state
-            if state == "on", !self.didInitialCheck {
-                self.didInitialCheck = true
-                self.runCheck()
+            if state == "off" {
+                self.readings = []
+                self.disconnected = true
+                self.lastError = "Bluetooth is off"
+                self.tracker.reset()
+            } else if state == "on" {
+                if !self.didInitialCheck {
+                    self.didInitialCheck = true
+                    self.runCheck()
+                } else if previous != "on" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                        self?.runCheck()
+                    }
+                }
             }
             self.updateStatusItem()
         }
@@ -206,15 +218,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusItem() {
         guard let button = statusItem?.button else { return }
-        let level = disconnected ? nil : headlineBattery(readings)
-        let title = disconnected ? "Off" : (level.map { "\($0)%" } ?? "")
+        let isOff = disconnected || bluetoothState == "off"
+        let level = isOff ? nil : headlineBattery(readings)
+        let title = isOff ? "Off" : (level.map { "\($0)%" } ?? "")
         if button.title != title {
             Log.event("status title: \(title.isEmpty ? "(empty)" : title)")
         }
         button.title = title
         if let level {
-            let critical = storedInt(Keys.critical, defaultValue: 10)
-            button.contentTintColor = level <= critical ? NSColor.systemRed : nil
+            button.contentTintColor = level <= tracker.criticalThreshold ? NSColor.systemRed : nil
         } else {
             button.contentTintColor = nil
         }
@@ -223,6 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        Notifier.shared.refreshStatus()
         rebuildMenu()
         if let lastCheck, Date().timeIntervalSince(lastCheck) > 60 {
             runCheck()
@@ -476,6 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.removeObject(forKey: Keys.deviceUUID)
         defaults.removeObject(forKey: Keys.deviceName)
         readings = []
+        disconnected = false
         lastError = nil
         tracker.reset()
         monitor.forgetDevice()
@@ -485,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func candidateClicked(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         readings = []
+        disconnected = false
         lastError = nil
         monitor.selectCandidate(id)
         updateStatusItem()
@@ -518,6 +533,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let next = !storedBool(Keys.keepOutput, defaultValue: true)
         defaults.set(next, forKey: Keys.keepOutput)
         sender.state = next ? .on : .off
+        if next, !disconnected, let name = monitor.selectedName, !name.isEmpty {
+            enforceOutputIfNeeded(deviceName: name)
+        }
     }
 
     @objc private func useBudsMicClicked(_ sender: NSMenuItem) {
@@ -542,8 +560,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func aboutClicked() {
         let alert = NSAlert()
-        alert.messageText = "TWS Battery Bar"
-        alert.informativeText = "Shows earbud battery in the menu bar and warns before it runs out. Works with earbuds exposing the standard Bluetooth LE Battery Service. Logs at ~/Library/Logs/TWSBatteryBar.log"
+        alert.messageText = "TWS Battery Bar \(Self.appVersion)"
+        alert.informativeText = "Shows wireless earbud battery in the menu bar and warns before it runs out. Reads battery via OPPO RFCOMM, macOS Bluetooth accessory power sources, and Bluetooth LE Battery Service. Logs at ~/Library/Logs/TWSBatteryBar.log"
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }

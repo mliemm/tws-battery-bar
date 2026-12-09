@@ -6,6 +6,12 @@ import Foundation
 import IOBluetooth
 import OppoBudsProtocol
 
+enum OppoReadOutcome {
+    case reading(OppoBatteryReading)
+    case rfcommOpenTimedOut
+    case failed
+}
+
 /// Reads per bud and case battery from OPPO, OnePlus and realme earbuds over
 /// the Melody RFCOMM service on the classic link, so it works while the buds
 /// stream audio.
@@ -20,7 +26,7 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
 
     private var channel: IOBluetoothRFCOMMChannel?
     private var decoder = OppoFrameDecoder()
-    private var continuation: CheckedContinuation<OppoBatteryReading?, Never>?
+    private var continuation: CheckedContinuation<OppoReadOutcome, Never>?
     private var timeoutWork: DispatchWorkItem?
     private var stage = "idle"
 
@@ -30,26 +36,31 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
         return lower.contains("oppo") || lower.contains("oneplus") || lower.contains("enco")
     }
 
-    func readBattery(device: IOBluetoothDevice, timeout: TimeInterval = 8) async -> OppoBatteryReading? {
+    func readBattery(device: IOBluetoothDevice, timeout: TimeInterval = 8) async -> OppoReadOutcome {
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             decoder = OppoFrameDecoder()
             stage = "sdp"
             let work = DispatchWorkItem { [weak self] in
-                Log.event("oppo read timed out (stage=\(self?.stage ?? "unknown"))")
-                self?.finish(nil)
+                guard let self else { return }
+                let timedOutStage = self.stage
+                Log.event("oppo read timed out (stage=\(timedOutStage))")
+                let outcome: OppoReadOutcome = timedOutStage.hasPrefix("rfcomm_open")
+                    ? .rfcommOpenTimedOut
+                    : .failed
+                self.finish(outcome)
             }
             timeoutWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
             let status = device.performSDPQuery(self)
             if status != kIOReturnSuccess {
                 Log.event("oppo sdp query failed to start: \(status)")
-                finish(nil)
+                finish(.failed)
             }
         }
     }
 
-    private func finish(_ reading: OppoBatteryReading?) {
+    private func finish(_ outcome: OppoReadOutcome) {
         timeoutWork?.cancel()
         timeoutWork = nil
         if let channel {
@@ -60,19 +71,19 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
         stage = "idle"
         let continuation = self.continuation
         self.continuation = nil
-        continuation?.resume(returning: reading)
+        continuation?.resume(returning: outcome)
     }
 
     @objc func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
         guard continuation != nil else { return }
         guard status == kIOReturnSuccess else {
             Log.event("oppo sdp query failed: \(status)")
-            finish(nil)
+            finish(.failed)
             return
         }
         guard let channelID = Self.controlChannelID(for: device) else {
             Log.event("oppo control service not found on \(device.name ?? "device")")
-            finish(nil)
+            finish(.failed)
             return
         }
         stage = "rfcomm_open(ch=\(channelID))"
@@ -80,7 +91,7 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
         let result = device.openRFCOMMChannelAsync(&newChannel, withChannelID: channelID, delegate: self)
         guard result == kIOReturnSuccess, let newChannel else {
             Log.event("oppo rfcomm open failed: \(result)")
-            finish(nil)
+            finish(.failed)
             return
         }
         channel = newChannel
@@ -111,7 +122,7 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
         guard continuation != nil else { return }
         guard status == kIOReturnSuccess else {
             Log.event("oppo rfcomm channel open error: \(status)")
-            finish(nil)
+            finish(.failed)
             return
         }
         stage = "waiting_data"
@@ -121,7 +132,7 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
         }
         if result != kIOReturnSuccess {
             Log.event("oppo battery query write failed: \(result)")
-            finish(nil)
+            finish(.failed)
         }
     }
 
@@ -134,13 +145,13 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
         let bytes = [UInt8](UnsafeRawBufferPointer(start: dataPointer, count: dataLength))
         for frame in decoder.append(bytes) where frame.command == OppoCommand.batteryResponse {
             if let reading = OppoBatteryParser.parse(frame.payload) {
-                finish(reading)
+                finish(.reading(reading))
                 return
             }
         }
     }
 
     @objc func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
-        finish(nil)
+        finish(.failed)
     }
 }

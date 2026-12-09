@@ -59,13 +59,17 @@ enum AudioRouteGuard {
             guard setDefaultInput(fallback.id) else { return nil }
             return fallback.name
         }
-        guard let builtIn = all.first(where: {
+        if let builtIn = all.first(where: {
             $0.hasInput && $0.transport == kAudioDeviceTransportTypeBuiltIn
-        }) else {
+        }) {
+            guard setDefaultInput(builtIn.id) else { return nil }
+            return builtIn.name
+        }
+        guard let other = all.first(where: { $0.hasInput && $0.id != buds.id }) else {
             return nil
         }
-        guard setDefaultInput(builtIn.id) else { return nil }
-        return builtIn.name
+        guard setDefaultInput(other.id) else { return nil }
+        return other.name
     }
 
     /// The input device id of the Bluetooth device with the given name.
@@ -199,14 +203,14 @@ enum AudioRouteGuard {
             UInt32(MemoryLayout<AudioDeviceID>.size),
             &value)
         var systemAddress = propertyAddress(kAudioHardwarePropertyDefaultSystemOutputDevice)
-        let systemStatus = AudioObjectSetPropertyData(
+        _ = AudioObjectSetPropertyData(
             systemObject,
             &systemAddress,
             0,
             nil,
             UInt32(MemoryLayout<AudioDeviceID>.size),
             &value)
-        return outputStatus == noErr && systemStatus == noErr
+        return outputStatus == noErr
     }
 
     private static func setDefaultInput(_ id: AudioDeviceID) -> Bool {
