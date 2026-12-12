@@ -3,6 +3,7 @@
 // This file is part of TWS Battery Bar, licensed GPL-3.0-or-later.
 
 import XCTest
+import TWSCore
 @testable import OppoBudsProtocol
 
 final class OppoProtocolTests: XCTestCase {
@@ -38,9 +39,9 @@ final class OppoProtocolTests: XCTestCase {
 
     func testBatteryCountFourLayout() {
         let reading = OppoBatteryParser.parse([0x00, 0x04, 0x50, 0x00, 0x4B, 0x80, 0x3C, 0x00])
-        XCTAssertEqual(reading?.left, OppoBatteryLevel(percent: 80, charging: false))
-        XCTAssertEqual(reading?.right, OppoBatteryLevel(percent: 75, charging: true))
-        XCTAssertEqual(reading?.caseLevel, OppoBatteryLevel(percent: 60, charging: false))
+        XCTAssertEqual(reading?.left, BudBatteryLevel(percent: 80, charging: false))
+        XCTAssertEqual(reading?.right, BudBatteryLevel(percent: 75, charging: true))
+        XCTAssertEqual(reading?.caseLevel, BudBatteryLevel(percent: 60, charging: false))
     }
 
     func testBatteryComponentPairs() {
@@ -59,7 +60,7 @@ final class OppoProtocolTests: XCTestCase {
 
     func testBatteryChargingBit() {
         let reading = OppoBatteryParser.parse([0x01, 0x01, 0xD0])
-        XCTAssertEqual(reading?.left, OppoBatteryLevel(percent: 80, charging: true))
+        XCTAssertEqual(reading?.left, BudBatteryLevel(percent: 80, charging: true))
     }
 
     func testBatteryRejectsEmptyPayload() {

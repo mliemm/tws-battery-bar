@@ -11,11 +11,17 @@ let package = Package(
         ),
         .target(
             name: "OppoBudsProtocol",
+            dependencies: ["TWSCore"],
             path: "Sources/OppoBudsProtocol"
+        ),
+        .target(
+            name: "XiaomiBudsProtocol",
+            dependencies: ["TWSCore"],
+            path: "Sources/XiaomiBudsProtocol"
         ),
         .executableTarget(
             name: "TWSBatteryBar",
-            dependencies: ["TWSCore", "OppoBudsProtocol"],
+            dependencies: ["TWSCore", "OppoBudsProtocol", "XiaomiBudsProtocol"],
             path: "Sources/TWSBatteryBar",
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -33,8 +39,13 @@ let package = Package(
         ),
         .testTarget(
             name: "OppoBudsProtocolTests",
-            dependencies: ["OppoBudsProtocol"],
+            dependencies: ["OppoBudsProtocol", "TWSCore"],
             path: "Tests/OppoBudsProtocolTests"
+        ),
+        .testTarget(
+            name: "XiaomiBudsProtocolTests",
+            dependencies: ["XiaomiBudsProtocol", "TWSCore"],
+            path: "Tests/XiaomiBudsProtocolTests"
         ),
     ]
 )

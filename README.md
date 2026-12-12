@@ -1,11 +1,12 @@
 # TWS Battery Bar
 
-A macOS menu bar app that shows the battery level of Bluetooth LE earbuds and warns you before they run out, the way AirPods behave on Apple gear. Built for TWS buds that macOS itself ignores, like the OPPO Enco line.
+A macOS menu bar app that shows the battery level of Bluetooth LE earbuds and warns you before they run out, the way AirPods behave on Apple gear. Built for TWS buds that macOS itself ignores, like the OPPO Enco and Redmi lines.
 
 ## What it does
 
 - Reads the battery of earbuds connected for audio through the same private interface macOS itself uses to store headset battery reports, so it works while the buds stream sound
 - Reads left, right and case battery separately from OPPO, OnePlus and realme buds over the OPPO control channel (Melody service or the oppointeraction service), ported from OppoPodsManager
+- Reads left, right and case battery separately from Redmi, Xiaomi and POCO buds over the Xiaomi RCSP channel (the 0000fd2d service), ported from omarchy-headphones
 - Falls back to reading the standard Bluetooth LE Battery Service (0x180F, characteristic 2A19) for devices that report only over BLE
 - Shows the lowest earbud battery in the menu bar, colored red at the critical threshold
 - Lists left, right and case levels in the menu when the device reports them separately
@@ -46,11 +47,12 @@ Move the app out of `build/` (for example to `/Applications`) before enabling La
 ## Requirements
 
 - macOS 13 or newer
-- Earbuds that expose the standard BLE Battery Service. Most OPPO Enco, realme and similar TWS buds do. If yours uses a vendor protocol the menu says so; open an issue with the model name and the gatt lines from the log file, and device specific support can be added.
+- Earbuds that expose the standard BLE Battery Service, or that speak one of the vendor protocols above. Most OPPO Enco, realme, Redmi and Xiaomi TWS buds do. If yours uses a vendor protocol the menu says so; open an issue with the model name and the gatt lines from the log file, and device specific support can be added.
 
 ## Related projects
 
 - [AirBattery](https://github.com/lihaoyun6/AirBattery) (AGPL-3.0) reads battery for Apple and third party devices. Its MagicBattery reader calls the same private IOBluetoothDevice getters this app uses.
+- [omarchy-headphones](https://github.com/ncr/omarchy-headphones) (GPL-3.0) puts battery and noise control for many headphone brands in the Omarchy bar. Its redmi-bridge holds the RCSP framing, the attribute list and the SAFER+ handshake this app ports.
 - [OppoPodsManager](https://github.com/Zhaoyi-ya/OppoPodsManager) (GPL-3.0) speaks the OPPO, realme, vivo, Huawei and Xiaomi earbud protocols over BLE and RFCOMM, including per bud and case battery plus ANC control. This app ports its OPPO battery protocol.
 - [HeyBuds](https://github.com/abaichuan1017/HeyBuds) (GPL-3.0) is a menu bar assistant built on that protocol work, with per model battery, ANC, EQ and multi device control. It lists the OPPO Enco Buds2 Pro as supported.
 - [budsy](https://github.com/vedatkilic/budsy) (MIT) does the same for Samsung Galaxy Buds.
@@ -77,7 +79,8 @@ On Apple Silicon the realistic route is a Linux install: Asahi Linux has Bluetoo
 - The microphone guard watches the system default input and moves it off the buds right away, so apps that follow the default keep the buds on A2DP. Apps that pick the buds' mic explicitly can still switch them to the call profile. Turn on Use earbuds microphone when you are away from the laptop and need their mic.
 - Turning the mic switch off, or clicking Reconnect earbuds, closes and reopens the classic link so the buds renegotiate A2DP when they stayed on the call profile. Audio drops for a couple of seconds during the reconnect.
 - The OPPO Enco Buds2 Pro exposes its control channel as the oppointeraction service; the app reads left, right and case from it and falls back to the single system value when the channel is unavailable.
+- The Redmi Buds 3 Pro answers nothing on the RCSP channel until a SAFER+ handshake is done, so the app runs that handshake for that model only. Every other Redmi, Xiaomi and POCO model answers the battery query directly. The channel is the 0000fd2d service on the classic link, and the buds repeat their own announcements until they are answered, which the app does in every stage of the read.
 
 ## License
 
-GPL-3.0-or-later, see LICENSE. The OPPO Melody protocol implementation in `Sources/OppoBudsProtocol` and the RFCOMM client in `Sources/TWSBatteryBar/OppoRFCOMMClient.swift` are ported from [OppoPodsManager](https://github.com/Zhaoyi-ya/OppoPodsManager), Copyright (C) 2026 Zhaoyi-ya, GPL-3.0-or-later.
+GPL-3.0-or-later, see LICENSE. The OPPO Melody protocol implementation in `Sources/OppoBudsProtocol` and the RFCOMM client in `Sources/TWSBatteryBar/OppoRFCOMMClient.swift` are ported from [OppoPodsManager](https://github.com/Zhaoyi-ya/OppoPodsManager), Copyright (C) 2026 Zhaoyi-ya, GPL-3.0-or-later. The Xiaomi RCSP framing and the SAFER+ routine in `Sources/XiaomiBudsProtocol` and the RFCOMM client in `Sources/TWSBatteryBar/XiaomiRFCOMMClient.swift` are ported from [omarchy-headphones](https://github.com/ncr/omarchy-headphones), GPL-3.0-or-later.

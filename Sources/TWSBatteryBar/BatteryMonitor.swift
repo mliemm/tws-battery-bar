@@ -57,6 +57,8 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var classicNamesRefreshed: Date?
     private let oppoClient = OppoRFCOMMClient()
     private var oppoReadInFlight = false
+    private let xiaomiClient = XiaomiRFCOMMClient()
+    private var xiaomiReadInFlight = false
     private var consecutiveRfcommOpenTimeouts = 0
     private var disconnectNotification: IOBluetoothUserNotification?
     private var disconnectDeviceName: String?
@@ -105,18 +107,18 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         let classic = ClassicBatteryReader.read(preferredName: selectedName)
         if let device = oppoDevice(preferredName: selectedName ?? classic?.name) {
             if consecutiveRfcommOpenTimeouts >= Self.maxRfcommOpenTimeoutsPerConnection {
-                let name = (device.name as String?) ?? classic?.name ?? "Earbuds"
-                watchForDisconnect(device, name: name)
-                if let classic {
-                    reportReading(name: classic.name, values: classic.values, source: "classic")
-                } else {
-                    lastReportedDisconnect = nil
-                    onConnected?()
-                    startScan()
-                }
+                reportVendorFallback(device: device, classic: classic)
                 return
             }
             readOppoBattery(device: device, classic: classic)
+            return
+        }
+        if let device = xiaomiDevice(preferredName: selectedName ?? classic?.name) {
+            if consecutiveRfcommOpenTimeouts >= Self.maxRfcommOpenTimeoutsPerConnection {
+                reportVendorFallback(device: device, classic: classic)
+                return
+            }
+            readXiaomiBattery(device: device, classic: classic)
             return
         }
         if let classic {
@@ -127,6 +129,20 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             beginAttempt()
             connect(peripheral)
         } else {
+            startScan()
+        }
+    }
+
+    /// Reports the classic single value, or clears a stale Off, when the
+    /// vendor channel is not worth another attempt on this connection.
+    private func reportVendorFallback(device: IOBluetoothDevice, classic: ClassicBatteryReading?) {
+        let name = (device.name as String?) ?? classic?.name ?? "Earbuds"
+        watchForDisconnect(device, name: name)
+        if let classic {
+            reportReading(name: classic.name, values: classic.values, source: "classic")
+        } else {
+            lastReportedDisconnect = nil
+            onConnected?()
             startScan()
         }
     }
@@ -147,16 +163,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             switch outcome {
             case .reading(let reading):
                 self.consecutiveRfcommOpenTimeouts = 0
-                var values: [BatteryValue] = []
-                if let left = reading.left {
-                    values.append(BatteryValue(label: "Left", percent: left.percent))
-                }
-                if let right = reading.right {
-                    values.append(BatteryValue(label: "Right", percent: right.percent))
-                }
-                if let caseLevel = reading.caseLevel {
-                    values.append(BatteryValue(label: "Case", percent: caseLevel.percent))
-                }
+                var values = Self.batteryValues(from: reading)
                 if !values.isEmpty {
                     let latestClassic = ClassicBatteryReader.read(preferredName: self.selectedName ?? name) ?? classic
                     if values.count == 1,
@@ -186,6 +193,69 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                 self.startScan()
             }
         }
+    }
+
+    /// Redmi, Xiaomi and POCO buds expose per bud and case battery over the
+    /// RCSP service on the classic link. The Redmi Buds 3 Pro runs a SAFER+
+    /// handshake first. Falls back to the classic single value when the read
+    /// fails.
+    private func readXiaomiBattery(device: IOBluetoothDevice, classic: ClassicBatteryReading?) {
+        guard !xiaomiReadInFlight else { return }
+        xiaomiReadInFlight = true
+        let name = (device.name as String?) ?? classic?.name ?? "Earbuds"
+        watchForDisconnect(device, name: name)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.xiaomiReadInFlight = false }
+            let outcome = await self.xiaomiClient.readBattery(device: device, name: name)
+            switch outcome {
+            case .reading(let reading):
+                self.consecutiveRfcommOpenTimeouts = 0
+                var values = Self.batteryValues(from: reading)
+                if !values.isEmpty {
+                    let latestClassic = ClassicBatteryReader.read(preferredName: self.selectedName ?? name) ?? classic
+                    if values.count == 1,
+                       let systemLevel = BatteryMerge.pairLevel(
+                           bud: values[0].percent,
+                           system: latestClassic?.values.first?.percent) {
+                        values.append(BatteryValue(label: "Battery", percent: systemLevel))
+                    }
+                    self.reportReading(name: name, values: values, source: "xiaomi")
+                    return
+                }
+            case .rfcommOpenTimedOut:
+                self.consecutiveRfcommOpenTimeouts += 1
+                if self.consecutiveRfcommOpenTimeouts == Self.maxRfcommOpenTimeoutsPerConnection {
+                    Log.event("xiaomi rfcomm open repeatedly timed out; using system battery until reconnect")
+                }
+            case .failed:
+                break
+            }
+            let latestClassic = ClassicBatteryReader.read(preferredName: self.selectedName ?? name) ?? classic
+            if let latestClassic {
+                self.reportReading(name: latestClassic.name, values: latestClassic.values, source: "classic")
+            } else {
+                // The link is up but no level came back: clear a stale Off.
+                self.lastReportedDisconnect = nil
+                self.onConnected?()
+                self.startScan()
+            }
+        }
+    }
+
+    /// The menu values for a vendor reading, in the order the menu shows them.
+    private static func batteryValues(from reading: BudBatteryReading) -> [BatteryValue] {
+        var values: [BatteryValue] = []
+        if let left = reading.left {
+            values.append(BatteryValue(label: "Left", percent: left.percent))
+        }
+        if let right = reading.right {
+            values.append(BatteryValue(label: "Right", percent: right.percent))
+        }
+        if let caseLevel = reading.caseLevel {
+            values.append(BatteryValue(label: "Case", percent: caseLevel.percent))
+        }
+        return values
     }
 
     private func reportReading(name: String, values: [BatteryValue], source: String) {
@@ -292,6 +362,24 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         return connected.first { device in
             let name = (device.name as String?) ?? (device.nameOrAddress as String?) ?? ""
             return OppoRFCOMMClient.isCandidate(name: name)
+        }
+    }
+
+    private func xiaomiDevice(preferredName: String?) -> IOBluetoothDevice? {
+        let paired = IOBluetoothDevice.pairedDevices() ?? []
+        let devices = (paired as? [IOBluetoothDevice]) ?? paired.compactMap { $0 as? IOBluetoothDevice }
+        let connected = devices.filter { $0.isConnected() }
+        if let preferredName, !preferredName.isEmpty {
+            let match = connected.first { device in
+                let name = (device.name as String?) ?? (device.nameOrAddress as String?) ?? ""
+                return Self.normalize(name) == Self.normalize(preferredName)
+                    && XiaomiRFCOMMClient.isCandidate(name: name)
+            }
+            if let match { return match }
+        }
+        return connected.first { device in
+            let name = (device.name as String?) ?? (device.nameOrAddress as String?) ?? ""
+            return XiaomiRFCOMMClient.isCandidate(name: name)
         }
     }
 

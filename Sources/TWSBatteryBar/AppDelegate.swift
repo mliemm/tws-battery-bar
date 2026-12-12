@@ -561,7 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func aboutClicked() {
         let alert = NSAlert()
         alert.messageText = "TWS Battery Bar \(Self.appVersion)"
-        alert.informativeText = "Shows wireless earbud battery in the menu bar and warns before it runs out. Reads battery via OPPO RFCOMM, macOS Bluetooth accessory power sources, and Bluetooth LE Battery Service. Logs at ~/Library/Logs/TWSBatteryBar.log"
+        alert.informativeText = "Shows wireless earbud battery in the menu bar and warns before it runs out. Reads battery via OPPO RFCOMM, Xiaomi RCSP, macOS Bluetooth accessory power sources, and Bluetooth LE Battery Service. Logs at ~/Library/Logs/TWSBatteryBar.log"
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }

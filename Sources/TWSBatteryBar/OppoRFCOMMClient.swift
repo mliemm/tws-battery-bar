@@ -5,12 +5,7 @@
 import Foundation
 import IOBluetooth
 import OppoBudsProtocol
-
-enum OppoReadOutcome {
-    case reading(OppoBatteryReading)
-    case rfcommOpenTimedOut
-    case failed
-}
+import TWSCore
 
 /// Reads per bud and case battery from OPPO, OnePlus and realme earbuds over
 /// the Melody RFCOMM service on the classic link, so it works while the buds
@@ -26,7 +21,7 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
 
     private var channel: IOBluetoothRFCOMMChannel?
     private var decoder = OppoFrameDecoder()
-    private var continuation: CheckedContinuation<OppoReadOutcome, Never>?
+    private var continuation: CheckedContinuation<VendorReadOutcome, Never>?
     private var timeoutWork: DispatchWorkItem?
     private var stage = "idle"
 
@@ -36,7 +31,7 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
         return lower.contains("oppo") || lower.contains("oneplus") || lower.contains("enco")
     }
 
-    func readBattery(device: IOBluetoothDevice, timeout: TimeInterval = 8) async -> OppoReadOutcome {
+    func readBattery(device: IOBluetoothDevice, timeout: TimeInterval = 8) async -> VendorReadOutcome {
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             decoder = OppoFrameDecoder()
@@ -45,7 +40,7 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
                 guard let self else { return }
                 let timedOutStage = self.stage
                 Log.event("oppo read timed out (stage=\(timedOutStage))")
-                let outcome: OppoReadOutcome = timedOutStage.hasPrefix("rfcomm_open")
+                let outcome: VendorReadOutcome = timedOutStage.hasPrefix("rfcomm_open")
                     ? .rfcommOpenTimedOut
                     : .failed
                 self.finish(outcome)
@@ -60,7 +55,7 @@ final class OppoRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
         }
     }
 
-    private func finish(_ outcome: OppoReadOutcome) {
+    private func finish(_ outcome: VendorReadOutcome) {
         timeoutWork?.cancel()
         timeoutWork = nil
         if let channel {
