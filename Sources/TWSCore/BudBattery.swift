@@ -18,10 +18,19 @@ public struct BudBatteryReading: Equatable {
     public let left: BudBatteryLevel?
     public let right: BudBatteryLevel?
     public let caseLevel: BudBatteryLevel?
+    /// True when the device reported one level for the pair rather than one
+    /// per unit, so the menu labels it Battery instead of Left.
+    public let isSingleLevel: Bool
 
-    public init(left: BudBatteryLevel?, right: BudBatteryLevel?, caseLevel: BudBatteryLevel?) {
+    public init(
+        left: BudBatteryLevel?,
+        right: BudBatteryLevel?,
+        caseLevel: BudBatteryLevel?,
+        isSingleLevel: Bool = false
+    ) {
         self.left = left
         self.right = right
         self.caseLevel = caseLevel
+        self.isSingleLevel = isSingleLevel
     }
 }

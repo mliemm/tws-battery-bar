@@ -101,8 +101,10 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         guard manager.state == .poweredOn else { return }
         refreshConnectedClassicNames()
         if !attempting, let name = selectedName, !name.isEmpty, !isSelectedDeviceConnected(name) {
-            reportDisconnected(name: name)
-            return
+            guard let device = connectedAudioDevice(), adopt(device, replacing: name) else {
+                reportDisconnected(name: name)
+                return
+            }
         }
         let classic = ClassicBatteryReader.read(preferredName: selectedName)
         if let device = oppoDevice(preferredName: selectedName ?? classic?.name) {
@@ -167,6 +169,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                 if !values.isEmpty {
                     let latestClassic = ClassicBatteryReader.read(preferredName: self.selectedName ?? name) ?? classic
                     if values.count == 1,
+                       !reading.isSingleLevel,
                        let systemLevel = BatteryMerge.pairLevel(
                            bud: values[0].percent,
                            system: latestClassic?.values.first?.percent) {
@@ -215,6 +218,7 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                 if !values.isEmpty {
                     let latestClassic = ClassicBatteryReader.read(preferredName: self.selectedName ?? name) ?? classic
                     if values.count == 1,
+                       !reading.isSingleLevel,
                        let systemLevel = BatteryMerge.pairLevel(
                            bud: values[0].percent,
                            system: latestClassic?.values.first?.percent) {
@@ -245,6 +249,9 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     /// The menu values for a vendor reading, in the order the menu shows them.
     private static func batteryValues(from reading: BudBatteryReading) -> [BatteryValue] {
+        if reading.isSingleLevel, let level = reading.left {
+            return [BatteryValue(label: "Battery", percent: level.percent)]
+        }
         var values: [BatteryValue] = []
         if let left = reading.left {
             values.append(BatteryValue(label: "Left", percent: left.percent))
@@ -322,7 +329,11 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     ) {
         let name = bestName(for: device)
         Log.event("connected: \(name)")
-        if let selectedName, !selectedName.isEmpty, !nameMatches(name, selectedName) { return }
+        if let selectedName, !selectedName.isEmpty, !nameMatches(name, selectedName) {
+            guard !isSelectedDeviceConnected(selectedName), adopt(device, replacing: selectedName) else {
+                return
+            }
+        }
         consecutiveRfcommOpenTimeouts = 0
         guard manager.state == .poweredOn else { return }
         lastReportedDisconnect = nil
@@ -345,6 +356,20 @@ final class BatteryMonitor: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         stopScan()
         Log.event("disconnected: \(name)")
         onDisconnected?(name)
+    }
+
+    /// The pinned pair is away but another audio device is connected, so the
+    /// menu bar follows the buds actually in use instead of showing Off.
+    /// Returns false when the connected device is the pinned one.
+    @discardableResult
+    private func adopt(_ device: IOBluetoothDevice, replacing pinnedName: String) -> Bool {
+        let replacement = bestName(for: device)
+        guard !nameMatches(replacement, pinnedName) else { return false }
+        Log.event("pinned device \(pinnedName) is not connected; following \(replacement)")
+        selectedUUIDString = nil
+        selectedName = replacement
+        onDeviceChosen?("", replacement)
+        return true
     }
 
     private func oppoDevice(preferredName: String?) -> IOBluetoothDevice? {

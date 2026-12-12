@@ -127,6 +127,30 @@ final class XiaomiProtocolTests: XCTestCase {
         XCTAssertEqual(reading?.caseLevel, BudBatteryLevel(percent: 44, charging: false))
     }
 
+    /// The Redmi Buds 6 Lite answers with one byte and two absent units, so the
+    /// level is the pair's, not the left bud's.
+    func testBatterySingleUnitIsThePairLevel() {
+        let reading = XiaomiBatteryParser.parseTargetInfo([0x04, 0x07, 0x53, 0xFF, 0xFF])
+        XCTAssertEqual(reading?.left, BudBatteryLevel(percent: 83, charging: false))
+        XCTAssertNil(reading?.right)
+        XCTAssertNil(reading?.caseLevel)
+        XCTAssertEqual(reading?.isSingleLevel, true)
+    }
+
+    func testBatteryThreeUnitsArePerUnit() {
+        let reading = XiaomiBatteryParser.parseTargetInfo([0x04, 0x07, 0x5E, 0x5E, 0x2C])
+        XCTAssertEqual(reading?.isSingleLevel, false)
+    }
+
+    /// One bud present in the second slot is a per unit report, not a pair
+    /// level, so the menu keeps the Right label.
+    func testBatteryOneBudInTheSecondSlotIsNotThePairLevel() {
+        let reading = XiaomiBatteryParser.parseTargetInfo([0x04, 0x07, 0xFF, 0x53, 0xFF])
+        XCTAssertNil(reading?.left)
+        XCTAssertEqual(reading?.right, BudBatteryLevel(percent: 83, charging: false))
+        XCTAssertEqual(reading?.isSingleLevel, false)
+    }
+
     func testBatteryNoReadingMeansAbsent() {
         XCTAssertNil(XiaomiBatteryParser.parseTargetInfo([0x04, 0x07, 0xFF, 0xFF, 0xFF]))
     }

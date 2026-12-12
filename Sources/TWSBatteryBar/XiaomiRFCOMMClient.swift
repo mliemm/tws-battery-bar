@@ -284,6 +284,8 @@ final class XiaomiRFCOMMClient: NSObject, IOBluetoothRFCOMMChannelDelegate {
             finish(.failed)
             return
         }
+        let attributes = frame.payload.map { String(format: "%02X", $0) }.joined(separator: " ")
+        Log.event("xiaomi battery answer attributes \(attributes)")
         finish(.reading(reading))
     }
 

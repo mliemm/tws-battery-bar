@@ -32,11 +32,18 @@ public enum XiaomiBatteryParser {
         }
         guard let units, !units.isEmpty else { return nil }
         let levels = units.map(level)
-        guard levels.contains(where: { $0 != nil }) else { return nil }
+        let present = levels.compactMap { $0 }
+        guard !present.isEmpty else { return nil }
+        // A lone level in the first slot is the pair's, not the left bud's,
+        // which is how the budget models such as the Redmi Buds 6 Lite report.
+        // A device that reports per unit sends both buds whenever both are in
+        // use, so one present unit means the device has a single level.
+        let singleLevel = present.count == 1 && levels.count > 0 && levels[0] != nil
         return BudBatteryReading(
             left: levels.count > 0 ? levels[0] : nil,
             right: levels.count > 1 ? levels[1] : nil,
-            caseLevel: levels.count > 2 ? levels[2] : nil)
+            caseLevel: levels.count > 2 ? levels[2] : nil,
+            isSingleLevel: singleLevel)
     }
 
     /// The low seven bits are the level, bit 7 is the charging flag, and 0xFF
